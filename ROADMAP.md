@@ -87,6 +87,65 @@ D 若走免费端点则 ¥0。建议按 4090 × 24–48h 计费预算（≈¥50�
 开机即跑 `--smoke`，验证梯度流动后再放全长。环境要求：CUDA 12.x、磁盘 ≥60GB
 （权重 + vLLM + checkpoints）、`transformers>=5.2.0`。
 
+### 算力规格与选型结论（2026-08-25，回答「一张 5090 够吗」）
+
+**结论：一张 RTX 5090 完全够，且属于绰绰有余；4090 24GB 同样满足，二者都能跑完 v1.0 全部实验。**
+
+| 维度 | 4090 24GB | 5090 32GB |
+|---|---|---|
+| 显存账 | 峰值 <10GB（0.5B bf16 ~1GB / 1.5B ~3GB + LoRA r=16 + vLLM colocate + 激活）→ 富余 2.4× | 富余 3×+，可加大 batch、免掉 vLLM sleep-wake 折腾 |
+| 时间账 | B+C+D 全部 ≈ 24–48h | 同负载约 1.7–2× 吞吐 → ≈ 12–24h |
+| 价格账 | AutoDL ≈ ¥1.8–2.5/h → 总价 ≈ ¥50–120 | AutoDL ≈ ¥2.4–2.9/h → 时长减半、总价相当（≈¥35–90） |
+
+**Blackwell 注意事项（5090 特有）**：sm_120 架构要求 CUDA ≥12.8 + PyTorch cu128 构建 +
+支持 Blackwell 的 vLLM 版本；flash-attn 预编译 wheel 可能滞后于新架构。
+**规避方式：直接用 AutoDL 官方 5090 镜像**（环境预装好），若 attention 后端报错按 vLLM
+文档切 fallback backend。选型建议：预算敏感或想省钱选 4090；想缩短上卡会话时长选 5090
+——本项目显存需求小，5090 买的是时间不是能力。
+
+### 无卡开发终点线（用户决策 2026-08-25：先完成其余部分，之后租卡统一训练）
+
+**已达终点线**：CPU 侧开发全部完成（commit `d62cb03`，92 tests 全绿）——Phase A 落地 +
+B/C/D/E 代码就绪（适配层/入口/配置/串行启动器/扫描引擎/报告骨架）。CPU 侧再无必做项。
+
+剩余三件 **¥0 可选项**（不阻塞任何后续工作）：
+- [ ] 配置 `NVIDIA_API_KEY` 后执行 `uv run agentrl smoke-llm`——免费端点冒烟，验证 LLMPolicy 全链路；
+- [ ] （可选）`uv run agentrl scan --policy llm` 免费端点小规模预演——受限于免费节点速率，
+      产出仅作非正式预演表，**不作为最终数字**；
+- [ ] （可选）失败案例 notebook 骨架 / REPORT.md 排版打磨。
+
+**其余一切均为「上卡执行项」**：Phase B 冒烟→全长 → C 六 run 串行 → D 正式五臂扫描 →
+E 数字回填 + tag v1.0。这正是统一训练会话的内容，见下方 Runbook。
+
+### 上卡执行日 Runbook（统一训练会话照单执行）
+
+```bash
+# ① 环境（AutoDL 官方镜像，CUDA≥12.8；磁盘≥60GB）
+git clone <repo> && cd agentrl-lab && uv sync
+# 权重提前下载（hf-mirror.com 免费镜像，训练全程离线加载）
+HF_ENDPOINT=https://hf-mirror.com huggingface-cli download Qwen/Qwen2.5-0.5B-Instruct
+
+# ② Phase B 冒烟（≤100 step 验证梯度流动与 reward 解析，先别放全长）
+uv run python train/grpo_l1a.py --config train/configs/sokoban_grpo.yaml --smoke
+
+# ③ Phase B 全长 ×2 种子（L1a GRPO 曲线）
+uv run python train/grpo_l1a.py --config train/configs/sokoban_grpo.yaml --seed 0
+uv run python train/grpo_l1a.py --config train/configs/sokoban_grpo.yaml --seed 1
+
+# ④ Phase C：reward 三配置 × 2 种子（一条命令串行消费 GPU，避免空转计费）
+uv run python train/run_phase_c_ablation.py --base train/configs/countdown_grpo.yaml
+
+# ⑤ Phase D 五臂扫描（正式版上卡跑 llm 策略路径；两条执行路径见 train/README）
+uv run agentrl scan
+
+# ⑥ Phase E 收尾（回填后即可停机省租金）
+uv run python scripts/plot_curves.py   # 曲线图入 docs/
+# 回填 docs/REPORT.md 与 README 数字区 → git tag v1.0
+```
+
+止损纪律（不变）：冒烟失败先查环境再放全长；累计花费达批准预算 80% 仍无有效曲线 →
+停机向用户汇报；每次收工前确认 checkpoint 已落盘再关机计费。
+
 ## 4. 各 Phase 详情
 
 ### Phase A：Provider 抽象 + LLMPolicy（纯本地）✅ 已完成 2026-08-25
