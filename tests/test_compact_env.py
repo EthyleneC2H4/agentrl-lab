@@ -28,6 +28,22 @@ def test_budget_respected_all_modes():
         assert count_tokens(out) <= 30, f"{mode} 超预算: {count_tokens(out)}"
 
 
+def test_bounded_arms_exact_budget():
+    """★ 同预算不变量：bounded 臂输出 token 数恒等于预算（不足补 [PAD]）。"""
+    for budget in (24, 48, 64):
+        for mode in ("structured", "naive_truncate", "head_only", "oracle"):
+            out = compress_text(TEXT, mode, budget_tokens=budget)
+            assert count_tokens(out) == budget, f"{mode}@{budget}: {count_tokens(out)}"
+
+
+def test_anchor_whitelist_beats_budget_exception():
+    # 预算小于锚点行总量时：保锚点、宁可超预算（gate 层会标记不公平）
+    out = compress_text(TEXT, "structured", budget_tokens=8)
+    assert count_tokens(out) > 8
+    for prefix in ANCHORS:
+        assert any(ln.startswith(prefix) for ln in out.splitlines())
+
+
 def test_structured_keeps_anchors_under_tight_budget():
     out = compress_text(TEXT, "structured", budget_tokens=12)
     for prefix in ANCHORS:

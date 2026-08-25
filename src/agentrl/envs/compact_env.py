@@ -26,8 +26,10 @@ SCAN_ARMS = (*MODES, ORACLE)
 # 参与 ε 同预算校验的臂；off 即原始观测，作为 token 成本上界参照豁免
 BOUNDED_ARMS = ("structured", "naive_truncate", "head_only", ORACLE)
 
-# 锚点行：携带关键状态、永不压缩（headroomd 式白名单思想）
-_ANCHOR_PREFIXES = ("POS ", "URL:", "ERROR", "TARGET ", "STEP ", "GRID")
+# 锚点行：携带关键状态、永不压缩（headroomd 式白名单思想）。
+# NUMBERS/ACTION_FORMAT 服务 Countdown 可解性与动作语法，缺失会使紧预算下任务不可解。
+ANCHOR_PREFIXES = ("POS ", "URL:", "ERROR", "TARGET ", "STEP ", "GRID", "NUMBERS ", "ACTION_FORMAT")
+_ANCHOR_PREFIXES = ANCHOR_PREFIXES  # 兼容旧私有名
 _URL_RE = re.compile(r"(https?://[^/\s]+)(?:/[\w.-]+){2,}/([\w.-]+)")
 _PATH_RE = re.compile(r"(?<=\s)/(?:[\w.-]+/)+([\w.-]+)")
 _MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
@@ -42,8 +44,28 @@ def _is_anchor(line: str) -> bool:
     return any(line.startswith(p) for p in _ANCHOR_PREFIXES)
 
 
+_PAD_TOKEN = "[PAD]"
+
+
+def _fit_budget(text: str, budget_tokens: int) -> str:
+    """把文本精确调整到 budget_tokens：不足补 [PAD]，超出硬截断。
+
+    同预算不变量的基石：所有 bounded 臂每步产出的 token 数严格相等
+    （内容不同、成本相同），差异只剩压缩策略本身。
+    """
+    tokens = text.split()
+    if len(tokens) > budget_tokens:
+        return " ".join(tokens[:budget_tokens])
+    pad = [_PAD_TOKEN] * (budget_tokens - len(tokens))
+    return text.rstrip() + ("\n" + " ".join(pad) if pad else "")
+
+
 def compress_text(text: str, mode: str = "structured", budget_tokens: int = 64) -> str:
-    """把多行文本观测压缩到 budget_tokens 以内（off 透传）。"""
+    """把多行文本观测压缩到恰好 budget_tokens（off 透传不补齐）。
+
+    bounded 四臂（structured/naive_truncate/head_only/oracle）输出 token 数
+    恒等于 budget_tokens——同预算对照的严格口径。
+    """
     if mode == "off":
         return text
     lines = [ln for ln in text.splitlines()]
@@ -60,13 +82,16 @@ def compress_text(text: str, mode: str = "structured", budget_tokens: int = 64) 
         anchors = [ln for ln in compressed if _is_anchor(ln)]
         rest = [ln for ln in compressed if not _is_anchor(ln)]
         used = sum(count_tokens(ln) for ln in anchors)
+        if used >= budget_tokens:
+            # 白名单例外：锚点本身超预算时保锚点、宁可超预算（gate 会标记不公平）
+            return "\n".join(anchors)
         kept_rest: list[str] = []
         for ln in rest:
             t = count_tokens(ln)
             if used + t <= budget_tokens:
                 kept_rest.append(ln)
                 used += t
-        return "\n".join(anchors + kept_rest)
+        return _fit_budget("\n".join(anchors + kept_rest), budget_tokens)
     if mode == ORACLE:
         # 知情上界：与 structured 相同的规范化，但非锚点行全部丢弃
         anchors_out: list[str] = []
@@ -76,19 +101,27 @@ def compress_text(text: str, mode: str = "structured", budget_tokens: int = 64) 
             line = _PATH_RE.sub(r"~/\1", line)
             if line and _is_anchor(line):
                 anchors_out.append(line)
-        return "\n".join(anchors_out)
+        if sum(count_tokens(ln) for ln in anchors_out) >= budget_tokens:
+            return "\n".join(anchors_out)
+        return _fit_budget("\n".join(anchors_out), budget_tokens)
     if mode == "naive_truncate":
         tokens = text.split()
+        marker = 1  # "..." 占 1 token
         if len(tokens) <= budget_tokens:
-            return text
-        head = budget_tokens // 2
-        tail = budget_tokens - head
-        return " ".join(tokens[:head]) + "\n...\n" + " ".join(tokens[-tail:])
+            out = text
+        else:
+            head = max((budget_tokens - marker) // 2, 0)
+            tail = budget_tokens - marker - head
+            out = " ".join(tokens[:head]) + "\n...\n" + " ".join(tokens[-tail:])
+        return _fit_budget(out, budget_tokens)
     if mode == "head_only":
         tokens = text.split()
+        marker = 2  # "...[truncated]" → "..." + "[truncated]" 共 2 token
         if len(tokens) <= budget_tokens:
-            return text
-        return " ".join(tokens[:budget_tokens]) + "\n...[truncated]"
+            out = text
+        else:
+            out = " ".join(tokens[: budget_tokens - marker]) + "\n...[truncated]"
+        return _fit_budget(out, budget_tokens)
     raise ValueError(f"未知压缩模式 {mode!r}，可选 {SCAN_ARMS}")
 
 
@@ -105,6 +138,8 @@ class ObservationCompressionWrapper:
         self.last_compressed_tokens = 0
         self.total_original_tokens = 0
         self.total_compressed_tokens = 0
+        self.total_anchor_lines = 0  # 原始观测中锚点行总数（存活率分母）
+        self.total_anchor_kept = 0  # 压缩后仍存活的锚点行数（分子）
         # 透传环境的其他属性（如 action_space_size）
         for attr in ("name",):
             setattr(self, attr, getattr(env, attr))
@@ -113,6 +148,12 @@ class ObservationCompressionWrapper:
         if self.total_original_tokens == 0:
             return 0.0
         return 1.0 - self.total_compressed_tokens / self.total_original_tokens
+
+    def anchor_survival_rate(self) -> float:
+        """锚点信息存活率：压缩后仍可见的锚点行 / 原始锚点行（Phase D 指标之一）。"""
+        if self.total_anchor_lines == 0:
+            return 0.0
+        return self.total_anchor_kept / self.total_anchor_lines
 
     def reset(self, seed: int | None = None) -> str:
         obs = self.env.reset(seed=seed)
@@ -132,6 +173,10 @@ class ObservationCompressionWrapper:
         original = count_tokens(text)
         out = compress_text(text, self.mode, self.budget_tokens)
         comp = count_tokens(out)
+        self.total_anchor_lines += sum(
+            1 for ln in text.splitlines() if _is_anchor(ln)
+        )
+        self.total_anchor_kept += sum(1 for ln in out.splitlines() if _is_anchor(ln))
         self.last_original_tokens = original
         self.last_compressed_tokens = comp
         self.total_original_tokens += original

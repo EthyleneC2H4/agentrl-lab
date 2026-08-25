@@ -15,7 +15,11 @@ from .schema import Trajectory, Transition
 
 
 def collect_trajectory(env: Env, policy, seed: int | None = None) -> Trajectory:
-    """跑一条轨迹直到 done/truncated。policy(obs)->action。"""
+    """跑一条轨迹直到 done/truncated。policy(obs)->action。
+
+    逐步 env info 快照存入 metadata["step_infos"]，供失败模式聚类等
+    离线分析使用（旧轨迹文件无此键，分析侧有回退启发式）。
+    """
     obs = env.reset(seed=seed)
     traj = Trajectory(env_name=getattr(env, "name", type(env).__name__), seed=seed)
     done = False
@@ -31,10 +35,13 @@ def collect_trajectory(env: Env, policy, seed: int | None = None) -> Trajectory:
         )
         traj.total_reward += result.reward
         traj.total_obs_tokens += tokens
+        traj.metadata.setdefault("step_infos", []).append(dict(result.info))
         done = result.done or bool(result.info.get("truncated", False))
         obs = result.obs
         steps += 1
     traj.metadata["steps"] = steps
+    if result.info.get("solved"):
+        traj.metadata["solved"] = True
     return traj
 
 

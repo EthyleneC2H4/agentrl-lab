@@ -14,6 +14,7 @@ from typing import Callable, Protocol, runtime_checkable
 from ..llm.provider import ChatProvider, ProviderError
 
 ACTION_RE = re.compile(r"ACTION\s*[:：]\s*(\S+)")
+COUNTDOWN_ACTION_RE = re.compile(r"(\d+)\s*([+\-*/]+)\s*(\d+)")
 
 
 @runtime_checkable
@@ -33,6 +34,32 @@ class RandomPolicy:
     def __call__(self, obs: str) -> str:
         del obs
         return self._rng.choice(self.actions)
+
+
+_NUMBERS_RE = re.compile(r"NUMBERS\s*\[([-\d,\s]*)\]")
+
+
+def countdown_random_policy(seed: int = 0):
+    """Countdown 随机策略：解析当前 NUMBERS 行，从合法形态动作中采样。
+
+    动作空间随状态变化，故每步动态生成 "i op j"；索引合法性由环境兜底。
+    """
+    rng = random.Random(seed)
+
+    def policy(obs: str) -> str:
+        match = _NUMBERS_RE.search(obs)
+        if not match:
+            return "0 + 1"
+        nums = [int(x) for x in match.group(1).split(",") if x.strip()]
+        if len(nums) < 2:
+            return "0 + 1"
+        i = rng.randrange(len(nums))
+        j = rng.randrange(len(nums))
+        while j == i:
+            j = rng.randrange(len(nums))
+        return f"{i} {rng.choice(['+', '-', '*', '//'])} {j}"
+
+    return policy
 
 
 class ScriptedPolicy:
@@ -57,15 +84,24 @@ def scripted_sokoban_policy() -> ScriptedPolicy:
 def parse_action(text: str, legal: list[str] | None = None) -> str | None:
     """从 LLM 回复中提取动作：优先 ACTION: 标记，否则取最后一个词。
 
-    legal 给定时校验合法性；无匹配或非法返回 None。
+    legal 非空时校验合法性；None 或空列表表示不设白名单（动态合法集环境）。
+    无匹配或非法返回 None。
     """
     match = ACTION_RE.search(text)
     candidate = match.group(1) if match else (text.split()[-1] if text.split() else "")
     if not candidate:
         return None
-    if legal is not None and candidate not in legal:
+    if legal and candidate not in legal:
         return None
     return candidate
+
+
+def parse_countdown_action(text: str) -> str | None:
+    """从回复中提取 Countdown 三词动作 "i op j"（多词表达式，单 token 解析器不适用）。"""
+    match = COUNTDOWN_ACTION_RE.search(text)
+    if not match:
+        return None
+    return f"{match.group(1)} {match.group(2)} {match.group(3)}"
 
 
 class LLMPolicy:
@@ -73,6 +109,8 @@ class LLMPolicy:
 
     埋点：`n_abandoned`（重试耗尽次数）、`n_calls`（实际请求次数）、
     `last_prompt` / `last_reply`（冒烟展示）。
+    parser 可插拔：默认 ACTION: 单 token 提取；Countdown 等多词动作
+    传入 parse_countdown_action。
     """
 
     def __init__(
@@ -84,6 +122,7 @@ class LLMPolicy:
         max_retries: int = 1,
         temperature: float = 0.7,
         seed: int | None = None,
+        parser: Callable[[str], str | None] | None = None,
     ) -> None:
         self.provider = provider
         self.instruction = instruction
@@ -92,6 +131,7 @@ class LLMPolicy:
         self.max_retries = max_retries
         self.temperature = temperature
         self.seed = seed
+        self._parser = parser or (lambda t: parse_action(t, legal=self.legal_actions))
         self.n_calls = 0
         self.n_abandoned = 0
         self.last_prompt = ""
@@ -100,8 +140,12 @@ class LLMPolicy:
     def _messages(self, obs: str) -> list[dict[str, str]]:
         system = (
             f"{self.instruction}\n"
-            f"合法动作: {', '.join(self.legal_actions)}。\n"
-            "只输出一行，格式严格为 `ACTION: <动作>`，不要输出其他内容。"
+            + (
+                f"合法动作: {', '.join(self.legal_actions)}。\n"
+                if self.legal_actions
+                else ""
+            )
+            + "只输出一行，格式严格为 `ACTION: <动作>`，不要输出其他内容。"
         )
         return [
             {"role": "system", "content": system},
@@ -122,7 +166,7 @@ class LLMPolicy:
             self.n_calls += 1
             self.last_prompt = obs
             self.last_reply = reply
-            action = parse_action(reply, legal=self.legal_actions)
+            action = self._parser(reply)
             if action is not None:
                 return action
         self.n_abandoned += 1

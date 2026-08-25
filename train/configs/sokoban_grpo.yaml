@@ -1,6 +1,8 @@
 # L1a Sokoban-mini GRPO 训练配置（Qwen2.5-0.5B-Instruct，Apache-2.0）
 model_name: Qwen/Qwen2.5-0.5B-Instruct
 output_dir: runs/sokoban_grpo_s0
+env: sokoban                   # sokoban | countdown
+compress_mode: off             # 五臂扫描时由 run_phase_d 覆写：structured 等
 
 # 优化
 learning_rate: 1.0e-4

@@ -7,10 +7,12 @@
 
 ```
 train/
-  env_adapter.py        envs.base.Env → TRL environment_factory 适配层（纯 Python，可离线单测）
-  grpo_l1a.py           L1a 冒烟/完整训练入口（import trl/torch 延迟到函数内）
+  env_adapter.py            envs.base.Env → TRL environment_factory 适配层（纯 Python，可离线单测）
+  grpo_l1a.py               L1a/L1b 训练入口（import trl/torch 延迟到函数内；--smoke ≤100 step）
+  run_phase_c_ablation.py   Phase C 串行消融启动器（reward 三配置 × seeds；--dry-run 离线验证）
   configs/
-    sokoban_grpo.yaml   训练超参（seed 固定、wandb 关闭时 CSV 双写）
+    sokoban_grpo.yaml       L1a 超参
+    countdown_grpo.yaml     L1b 超参（reward_mode: outcome|turn|mixed 消融开关）
 ```
 
 ## 设计要点（2026-08 调研结论）
@@ -26,8 +28,20 @@ train/
 ## 使用（需用户批准租卡后）
 
 ```bash
-uv run python train/grpo_l1a.py --config train/configs/sokoban_grpo.yaml --smoke  # ≤100 step 冒烟
-uv run python train/grpo_l1a.py --config train/configs/sokoban_grpo.yaml          # 全长
+# Phase B：L1a 冒烟 → 全长
+uv run python train/grpo_l1a.py --config train/configs/sokoban_grpo.yaml --smoke
+uv run python train/grpo_l1a.py --config train/configs/sokoban_grpo.yaml
+
+# Phase C：reward 三配置 × 2 种子（串行消费 GPU，避免空转计费）
+uv run python train/run_phase_c_ablation.py --base train/configs/countdown_grpo.yaml
 ```
 
 权重提前经 hf-mirror.com 免费镜像下载至本地，训练全程离线加载。
+
+## Phase D 五臂扫描的两条路径
+
+1. **¥0 预演（推荐先行）**：免费 NVIDIA 端点只做推理——
+   `AGENTRL_LLM_API_KEY=... uv run agentrl scan --policy llm`；
+2. **训练后复测**：LoRA checkpoint 经 vLLM serve 起 OpenAI-compatible 端点，
+   把 `AGENTRL_LLM_BASE_URL` 指向本机端口后同样跑 `agentrl scan --policy llm`。
+   两条路径共用同一扫描引擎与同预算闸门，结果直接可比。

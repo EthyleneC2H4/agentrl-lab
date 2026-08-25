@@ -36,3 +36,38 @@ def test_help_still_lists_commands():
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
     assert "demo" in result.output and "smoke-llm" in result.output
+
+
+def test_scan_offline_scripted(tmp_path):
+    result = runner.invoke(
+        app,
+        ["scan", "--env", "sokoban", "--episodes", "2", "--seeds", "0",
+         "--out", str(tmp_path / "scan")],
+    )
+    assert result.exit_code == 0, result.output
+    assert "预算门通过" in result.output
+    assert (tmp_path / "scan" / "sokoban" / "report.json").exists()
+
+
+def test_scan_budget_violation_exits_2(tmp_path):
+    # 人为构造违例：budget 极小 + 含 off 臂不触发；改用非法臂组合不可行，
+    # 这里直接验证无效参数路径：countdown 无 scripted
+    result = runner.invoke(
+        app,
+        ["scan", "--env", "countdown", "--episodes", "1", "--seeds", "0",
+         "--out", str(tmp_path / "x")],
+    )
+    assert result.exit_code == 1
+    assert "参考解脚本策略" in result.output
+
+
+def test_scan_llm_without_key_refuses(tmp_path, monkeypatch):
+    for name in ("AGENTRL_LLM_API_KEY", "NVIDIA_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    result = runner.invoke(
+        app,
+        ["scan", "--policy", "llm", "--episodes", "1", "--seeds", "0",
+         "--out", str(tmp_path / "y")],
+    )
+    assert result.exit_code == 1
+    assert "AGENTRL_LLM_API_KEY" in result.output

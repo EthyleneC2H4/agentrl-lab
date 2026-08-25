@@ -15,33 +15,44 @@
 4. 稳定性诊断（策略熵 / Echo Trap / 组方差 / SNR 过滤）形成可复现报告；
 5. 以上全部一键复现：launch 脚本 + config 文件化 + seed 固定。
 
-## 1. 当前状态快照（2026-08-25，Phase A 已落地 + B/D 本地预备完成）
+## 1. 当前状态快照（2026-08-25 第二轮：CPU 侧开发全部完成，待租卡）
 
-67 个离线确定性测试全绿；`uv run agentrl demo` EXIT=0 且默认输出与 MVP 版本逐字节一致。
+92 个离线确定性测试全绿；`uv run agentrl demo` EXIT=0（第 1 段表格数值因精确预算修复
+由 33→32、压缩率口径更新——这是招牌不变量强化的预期变化，见 Phase D 修订）。
+
+**本轮新增**：`analysis/metrics.py`（成功率/token 效率/**锚点存活率**/失败模式聚类）、
+`analysis/scan.py` + CLI `scan`（五臂扫描引擎，离线可端到端复跑）、CountdownTRLAdapter
+reward 三模式 + 自采样可解任务分布（穷举验证器单测）、`run_phase_c_ablation.py`
+串行启动器（--dry-run 离线验证）、`docs/REPORT.md` 骨架、`scripts/plot_curves.py`。
+
+**★ 同预算不变量升级为精确相等**：bounded 四臂每步输出恒等于 budget（不足补 [PAD]、
+超出截断；锚点超预算时白名单例外）。修复了原实现 marker 溢出（naive/head 33>32）与
+臂间成本不等（structured 24 vs oracle 10）两个隐性 bug——预算门在离线阶段即拦截，
+这正是校验器存在的意义。
 
 | 模块 | 内容 | 状态 |
 |---|---|---|
 | `envs/base.py` | 最小 Env 协议（Gymnasium 同构，观测为文本） | ✅ |
 | `envs/sokoban_mini.py` | L1a：6×6 单箱推箱子（确定性稀疏奖励） | ✅ |
 | `envs/countdown.py` | L1b：长 horizon 数字游戏（turn-level 假设检验场） | ✅ |
-| `envs/compact_env.py` | ★ 观测压缩 wrapper：四模式 + oracle 五臂全集（SCAN_ARMS） | ✅ |
+| `envs/compact_env.py` | ★ 压缩 wrapper：SCAN_ARMS 五臂 + 精确等预算 | ✅ |
 | `llm/provider.py` | OpenAI-compatible 最小客户端（httpx，env 注入，MockTransport 离线测试） | ✅ |
-| `rollout/policy.py` | 统一 Policy 协议：scripted / random / llm（重试→兜底→放弃埋点） | ✅ |
-| `rollout/schema.py` | 轨迹 JSONL 模型（兼容 SFT 冷启动回流） | ✅ |
-| `rollout/worker.py` | rollout 薄封装（策略可插拔） | ✅ |
-| `training/grpo.py` | GRPO 组相对优势**纯 Python 逻辑参考实现**（无权重更新） | ✅ |
-| `training/rewards.py` | outcome EM / turn-level / mixed | ✅ |
-| `training/filtering.py` | 方差阈值 + SNR 自适应过滤（抗优势同质化） | ✅ |
+| `rollout/policy.py` | 统一 Policy 协议 + 可插拔动作解析器（含 Countdown 多词表达式） | ✅ |
+| `rollout/schema.py` / `worker.py` | 轨迹模型（step_infos 埋点）/ rollout 薄封装 | ✅ |
+| `training/grpo.py` / `rewards.py` / `filtering.py` | GRPO 逻辑参考 / 三种 reward / SNR 过滤 | ✅ |
 | `analysis/diagnostics.py` | 策略熵 / Echo Trap / 组方差诊断 | ✅ |
-| `analysis/budget_check.py` | ★ 同预算校验器（五臂 ε 校验，off 豁免） | ✅ |
-| `train/env_adapter.py` | ★ Env → TRL `environment_factory` 适配层（纯 Python 可离线单测） | ✅ |
-| `train/grpo_l1a.py` + configs | TRL 训练入口骨架 + yaml 配置（trl/torch 延迟导入） | ✅ 骨架 |
+| `analysis/budget_check.py` | ★ 同预算校验器（ε 门，off 豁免） | ✅ |
+| `analysis/metrics.py` | 成功率 / token 效率 / 锚点存活率 / 失败聚类 | ✅ |
+| `analysis/scan.py` + CLI scan | ★ 五臂扫描引擎（JSONL + 主表 + 预算门报告） | ✅ |
+| `train/env_adapter.py` | ★ TRL environment_factory 适配层（含 reward 三模式/任务自采样） | ✅ |
+| `train/grpo_l1a.py` + configs + run_phase_c_ablation.py | 训练入口骨架 / yaml ×2 / 串行消融启动器 | ✅ 骨架 |
+| `docs/REPORT.md` + `scripts/plot_curves.py` | 报告骨架 / 曲线绘制（matplotlib 延迟导入） | ✅ 骨架 |
 
 **Mock 边界诚实清单（逐阶段消除）**：
-- ~~无任何真实模型调用~~ → provider/policy 通路已就绪且离线可测；真实端点冒烟待有 key 后执行 `agentrl smoke-llm`；
+- provider/policy 通路就绪且离线可测；真实端点冒烟待 key 后执行 `agentrl smoke-llm`；
 - `grpo.compute_group_advantages` 只做组内归一化数学，**不做权重更新**；
 - 无 GPU 训练路径：TRL 接入仅完成适配层与入口骨架，未实际训练；
-- demo 中所有指标仍为合成演示值，尚无真实训练产出。
+- demo/scan 中所有指标仍为本地策略产出，尚无 LLM/训练产出。
 
 **不许退化的招牌不变量**（改代码前先看对应测试）：
 - 同预算对照：structured 与对照臂的唯一变量是压缩策略，token 预算必须严格相等（见 `test_compact_env.py` 与 `analysis/budget_check.py`）；
@@ -63,11 +74,18 @@
 | Phase | 名称 | 依赖 | 现金支出 | 核心产出 | 状态 |
 |---|---|---|---|---|---|
 | A | Provider 抽象 + LLMPolicy | 无 | ¥0 | rollout 可选真实模型（免费端点），离线路径不受影响 | ✅ 2026-08-25 |
-| B | TRL 训练闭环（L1a 冒烟→完整） | 用户批准租卡 | GPU 租金 | 真实 GRPO 奖励曲线 | 适配层就绪，待上卡 |
-| C | Countdown reward 消融 | B | GPU | outcome vs turn-level 对比表 | 待 B |
-| D | ★ compact_env 五臂扫描 | B（准备可与 B 并行） | GPU | 保底差异点主表 + 结论 | 校验器/oracle 就绪，待上卡 |
-| E | 稳定性报告 + v1.0 封版 | C, D | ¥0 | REPORT.md + tag v1.0 | 待 C/D |
+| B | TRL 训练闭环（L1a 冒烟→完整） | 用户批准租卡 | GPU 租金 | 真实 GRPO 奖励曲线 | 代码就绪，待上卡 |
+| C | Countdown reward 消融 | B | GPU | outcome vs turn-level 对比表 | 代码就绪（含串行启动器），待上卡 |
+| D | ★ compact_env 五臂扫描 | B（准备可与 B 并行） | GPU/免费端点 | 保底差异点主表 + 结论 | 扫描引擎就绪；¥0 预演可先行 |
+| E | 稳定性报告 + v1.0 封版 | C, D | ¥0 | REPORT.md + tag v1.0 | 骨架就绪，待数字回填 |
 | F | 可选深化（按余量取舍） | E | 视情况 | GiGPO / SFT 冷启动回流 | — |
+
+**租卡规格建议（2026-08 调研口径）**：单张 RTX 4090 24GB 足够 v1.0 全部实验——
+Qwen2.5-0.5B bf16 权重 ~1GB + LoRA r=16 + vLLM colocate 引擎，峰值显存估计 <10GB；
+1.5B 备选模型同样可容纳。Phase B 冒烟+全长预计 4–12h，C 六个 run 串行约一个 B 的量级，
+D 若走免费端点则 ¥0。建议按 4090 × 24–48h 计费预算（≈¥50–120），远低于 ¥1500 上限；
+开机即跑 `--smoke`，验证梯度流动后再放全长。环境要求：CUDA 12.x、磁盘 ≥60GB
+（权重 + vLLM + checkpoints）、`transformers>=5.2.0`。
 
 ## 4. 各 Phase 详情
 
@@ -104,9 +122,12 @@
 **风险与止损**：LoRA OOM → gradient checkpointing / 减 batch / 换 0.5B；累计花费达预算 80% 仍无有效曲线 → 停止训练，转入 Phase D 的 CPU 准备部分并向用户汇报。
 
 ### Phase C：Countdown reward 消融
-- [ ] outcome EM vs turn-level vs mixed 三配置 ×2 种子上卡
-- [ ] 失败案例 notebook：错误模式聚类（格式错 / 搜索错 / 算错）
-- [ ] 一键 launch 脚本：串行消费 GPU 时间避免空转计费
+- [x] （本地预备）reward 三配置训练侧落地：CountdownTRLAdapter `reward_mode`
+      outcome/turn/mixed + 自采样可解任务分布（穷举验证器保证有解）；`configs/countdown_grpo.yaml`；
+      串行启动器 `run_phase_c_ablation.py`（--dry-run 离线验证通过）
+- [ ] 上卡执行：outcome vs turn-level vs mixed 三配置 ×2 种子（一条命令串行跑完）
+- [ ] 失败案例 notebook：错误模式聚类（聚类函数已就绪：`analysis/metrics.failure_breakdown`，
+      no_attempt / format_error / wrong_math；notebook 待真实轨迹数据回填）
 **DoD**：三种 reward 的最终成功率与样本效率对比表；notebook 入库。
 
 ### Phase D：★ compact_env 五臂扫描（保底差异点，优先级高于一切扩展）
@@ -119,13 +140,18 @@
 - [x] （代码层）五臂落地：SCAN_ARMS = off / structured / naive_truncate / head_only / oracle ✅
 - [x] **同预算校验器**：`analysis/budget_check.check_same_budget` 断言四个 bounded 臂
       每步 prompt token 差异 ≤ ε，off 豁免——防止「比较了不同预算」这一致命伤（含单测）
-- [ ] 上卡：L1a/L1b × 五臂 × ≥2 种子；指标 = 成功率 / token 效率 / 锚点信息存活率
+- [x] **精确等预算语义**（2026-08 二轮修订）：bounded 臂每步输出恒等于 budget
+      （补 [PAD]/截断），修复 marker 溢出与臂间成本不等；`compress_text` 单测 + 扫描门双保险
+- [x] **扫描引擎离线闭环**：`agentrl scan`（JSONL + 聚合主表 + 锚点存活率 + 预算门报告），
+      random/scripted 策略即可端到端验证全部代码路径；llm 路径见 train/README 两条执行路径
+- [ ] 上卡（或免费端点预演）：L1a/L1b × 五臂 × ≥2 种子；指标 = 成功率 / token 效率 / 锚点信息存活率
 **DoD**：一张主表 + 结论段（正负结果皆可交付）；若 structured 不显著优于 naive_truncate，如实报告并转为成本-性能前沿分析。
 
 ### Phase E：稳定性报告 + 封版
+- [x] （骨架就绪）`docs/REPORT.md` 四段式骨架 + `scripts/plot_curves.py` 曲线绘制
 - [ ] diagnostics 全程收集：熵塌缩 / Echo Trap / 组方差 / SNR 分布图
 - [ ] SNR 过滤 on/off 消融（对训练稳定性的贡献量化）
-- [ ] `docs/REPORT.md`：动机-方法-数字-局限四段式；README 中占位数字全部换成实测值
+- [ ] `docs/REPORT.md`：数字回填；README 中占位数字全部换成实测值
 - [ ] `git tag v1.0`
 **DoD**：陌生人 15 分钟读懂报告并能复现主表。
 
@@ -140,7 +166,7 @@
 
 ## 6. 新会话上手清单
 
-1. `cd agentrl-lab && uv sync && uv run pytest -q && uv run agentrl demo` —— 确认基线全绿（67 tests / EXIT=0）；
+1. `cd agentrl-lab && uv sync && uv run pytest -q && uv run agentrl demo` —— 确认基线全绿（92 tests / EXIT=0）；
 2. 通读 `AGENTS.md` 与本文 §1–§2；
 3. `git log --oneline` + 本文勾选状态 ⇒ 定位当前 Phase；
 4. 从第一个未完成 Phase 开工；**凡涉及租卡等现金支出，先向用户请示**；

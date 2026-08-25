@@ -1,0 +1,27 @@
+# L1b Countdown GRPO 训练配置（Phase C reward 消融基座）
+model_name: Qwen/Qwen2.5-0.5B-Instruct
+output_dir: runs/countdown_grpo_s0
+env: countdown                 # sokoban | countdown
+
+# reward 消融开关：outcome | turn | mixed（Phase C 三臂）
+reward_mode: outcome
+sample_tasks: true             # 自采样可解任务分布（随机表达式反推）
+
+# 优化
+learning_rate: 1.0e-4
+max_steps: 1500
+per_device_train_batch_size: 8
+num_generations: 8
+max_prompt_length: 512
+max_completion_length: 32
+temperature: 1.0
+logging_steps: 5
+
+use_peft: true
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.05
+use_vllm: true
+
+seed: 0
+report_to: none

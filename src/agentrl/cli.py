@@ -29,6 +29,14 @@ class RolloutPolicyKind(str, Enum):
     llm = "llm"
 
 
+class ScanPolicyKind(str, Enum):
+    """scan 可选 rollout 策略。"""
+
+    scripted = "scripted"
+    random = "random"
+    llm = "llm"
+
+
 @app.callback()
 def _root() -> None:
     """AgentRL-Lab 命令组。"""
@@ -168,6 +176,83 @@ def demo(
     console.print(
         "\n[green]demo 完成（全程离线）。真实训练路径（TRL+LoRA+vLLM）见 README Roadmap。[/green]"
     )
+
+
+@app.command()
+def scan(
+    env: str = typer.Option("sokoban", "--env", help="扫描环境：sokoban | countdown"),
+    arms: str = typer.Option(
+        "structured,naive_truncate,head_only,oracle",
+        "--arms",
+        help="逗号分隔压缩臂（可含 off；默认四 bounded 臂）",
+    ),
+    budget: int = typer.Option(48, "--budget", help="每步观测 token 预算"),
+    episodes: int = typer.Option(8, "--episodes", help="每个种子的回合数"),
+    seeds: str = typer.Option("0,1", "--seeds", help="逗号分隔种子列表"),
+    policy: ScanPolicyKind = typer.Option(
+        ScanPolicyKind.scripted,
+        "--policy",
+        help="rollout 策略：scripted/random（离线）或 llm（免费端点，需 key）",
+    ),
+    out: str = typer.Option("runs/scan", "--out", help="产物目录"),
+) -> None:
+    """★ 五臂同预算扫描：轨迹 JSONL + 聚合主表 + 预算门报告（Phase D CPU 全流程）。"""
+    from .analysis.scan import run_scan
+
+    arm_list = [a.strip() for a in arms.split(",") if a.strip()]
+    seed_list = [int(s) for s in seeds.split(",") if s.strip()]
+
+    llm_factory = None
+    if policy == ScanPolicyKind.llm:
+        provider = ChatProvider()
+        if not provider.available:
+            console.print(
+                "[red]scan --policy llm 需要 AGENTRL_LLM_API_KEY"
+                "（免费端点即可）；拒绝降级为随机策略以免产出无效对比。[/red]"
+            )
+            raise typer.Exit(code=1)
+
+        def llm_factory(seed: int):  # noqa: F811
+            from .analysis.scan import _make_llm_policy
+
+            return _make_llm_policy(env, provider, seed)
+
+    try:
+        report = run_scan(
+            env_name=env,
+            arms=arm_list,
+            budget_tokens=budget,
+            episodes=episodes,
+            seeds=seed_list,
+            policy_kind=policy.value,
+            out_dir=out,
+            llm_factory=llm_factory,
+        )
+    except ValueError as e:
+        console.print(f"[red]{e}[/red]")
+        raise typer.Exit(code=1) from e
+
+    table = Table(title=f"五臂扫描主表 · {env} · budget={budget} · policy={policy.value}")
+    for col in ("arm", "episodes", "success_rate", "mean_obs_tokens", "token_efficiency",
+                "anchor_survival"):
+        table.add_column(col)
+    for arm, m in report["per_arm"].items():
+        table.add_row(
+            arm, str(m["episodes"]), f"{m['success_rate']:.3f}",
+            f"{m['mean_obs_tokens']:.1f}", f"{m['token_efficiency']:.4f}",
+            f"{m.get('anchor_survival_rate', 0.0):.3f}",
+        )
+    console.print(table)
+    gate = report["budget_gate"]
+    if gate["ok"]:
+        console.print(f"[green]预算门通过：max_diff={gate['max_diff']} ✓[/green]")
+    else:
+        console.print(
+            f"[red]预算门违例 {len(gate['violations_sample'])}+ 处 "
+            f"(max_diff={gate['max_diff']})——该对比无效，禁止据此下结论！[/red]"
+        )
+        raise typer.Exit(code=2)
+    console.print(f"产物已写入 {out}/{env}/（report.json + 各臂 JSONL）")
 
 
 @app.command("smoke-llm")

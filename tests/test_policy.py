@@ -1,5 +1,6 @@
 import httpx
 
+from agentrl.envs.countdown import Countdown
 from agentrl.envs.sokoban_mini import SokobanMini
 from agentrl.llm.provider import ChatProvider, ProviderConfig
 from agentrl.rollout.policy import LLMPolicy, Policy, RandomPolicy, ScriptedPolicy, parse_action
@@ -82,3 +83,42 @@ def test_llm_policy_end_to_end_with_worker():
 def test_protocol_implementations():
     assert isinstance(ScriptedPolicy(["R"]), Policy)
     assert isinstance(RandomPolicy(LEGAL, seed=0), Policy)
+
+
+def test_parse_action_empty_legal_means_no_whitelist():
+    # 动态合法集环境（countdown）：空列表 = 不校验
+    assert parse_action("ACTION: 0 + 1", legal=[]) == "0"
+    assert parse_action("whatever X", legal=[]) == "X"
+
+
+def test_countdown_random_policy_respects_state():
+    from agentrl.envs.countdown import Countdown
+    from agentrl.rollout.policy import countdown_random_policy
+    from agentrl.rollout.worker import collect_trajectory
+
+    pol = countdown_random_policy(seed=3)
+    traj = collect_trajectory(Countdown([8, 4, 2], target=16), pol)
+    assert traj.transitions  # 至少走了一步
+    for t in traj.transitions[:-1]:
+        parts = t.action.split()
+        assert len(parts) == 3 and parts[1] in ["+", "-", "*", "//"]
+
+
+def test_countdown_llm_policy_dynamic_actions():
+    # 多词动作走专用解析器：假端点回复合法表达式即可推进
+    from agentrl.rollout.policy import parse_countdown_action
+
+    pol = _llm(["ACTION: 0 * 1", "ACTION: 0 // 1"], max_retries=0)
+    pol._parser = parse_countdown_action
+    env = Countdown([8, 4, 2], target=16)
+    obs = env.reset()
+    r1 = env.step(pol(obs))
+    assert r1.info["legal"] is True
+
+
+def test_parse_countdown_action_extracts_expression():
+    from agentrl.rollout.policy import parse_countdown_action
+
+    assert parse_countdown_action("ACTION: 0 * 1") == "0 * 1"
+    assert parse_countdown_action("I choose 2 // 0 maybe") == "2 // 0"
+    assert parse_countdown_action("no numbers here") is None

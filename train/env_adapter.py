@@ -10,6 +10,8 @@ TRL 约定（GRPOTrainer environment_factory，transformers>=5.2.0）：
 
 from __future__ import annotations
 
+import random
+
 from agentrl.envs.base import Env
 from agentrl.envs.countdown import OPS, Countdown
 from agentrl.envs.sokoban_mini import SOLUTION, SokobanMini
@@ -67,26 +69,69 @@ class SokobanTRLAdapter:
 
 
 class CountdownTRLAdapter:
-    """Countdown 的 TRL 环境适配：combine 为工具，get_reward 出 outcome。"""
+    """Countdown 的 TRL 环境适配：combine 为工具，get_reward 出 outcome。
 
-    def __init__(self, numbers: list[int] | None = None, target: int = 24) -> None:
+    reward_mode（Phase C 消融开关）：
+    - outcome ：仅终局解出 +1（稀疏）
+    - turn    ：过程信号 = 合法动作比例（可验证过程的 mini 代理）
+    - mixed   ：outcome + λ·turn 均值
+    """
+
+    def __init__(
+        self,
+        numbers: list[int] | None = None,
+        target: int = 24,
+        reward_mode: str = "outcome",
+        lam: float = 0.3,
+        seed: int = 0,
+        sample_tasks: bool = False,
+    ) -> None:
         if numbers is None:
             numbers, target = [8, 4, 2], 16
         self.env: Countdown = Countdown(numbers, target)
+        self.reward_mode = reward_mode
+        self.lam = lam
+        self._rng = random.Random(seed)
+        self.sample_tasks = sample_tasks  # True 时每次 reset 自采样可解任务
+        self._legal_moves = 0
+        self._total_moves = 0
         self._last_reward = 0.0
         self._done = False
+
+    def _sample_task(self) -> tuple[list[int], int]:
+        """生成可解任务：从「两步可重构」的表达式集合中反推 (数字, 目标)。"""
+        a, b, c = (self._rng.randint(1, 9) for _ in range(3))
+        options = [a + b + c]
+        if a > b:
+            options.append((a - b) * c)
+        if (a * b) % c == 0:
+            options.append(a * b // c)
+            if a * b - c > 0:
+                options.append(a * b - c)
+        return [a, b, c], self._rng.choice(options)
 
     def reset(self, **kwargs) -> str:
         """rollout 开始：重置环境并返回任务指令。"""
         del kwargs
+        if self.sample_tasks:
+            numbers, target = self._sample_task()
+            self.env = Countdown(numbers, target)
         obs = self.env.reset()
+        self._legal_moves = 0
+        self._total_moves = 0
         self._last_reward = 0.0
         self._done = False
         return f"{COUNTDOWN_INSTRUCTION}\n{obs}"
 
     def get_reward(self) -> float:
-        """环境自有奖励：凑出目标值 +1，否则 0。"""
-        return self._last_reward
+        """环境自有奖励，按 reward_mode 三档输出。"""
+        solved_reward = self._last_reward
+        turn_ratio = self._legal_moves / self._total_moves if self._total_moves else 0.0
+        if self.reward_mode == "outcome":
+            return solved_reward
+        if self.reward_mode == "turn":
+            return turn_ratio
+        return solved_reward + self.lam * turn_ratio
 
     def combine(self, i: int, op: str, j: int) -> str:
         """
@@ -103,6 +148,9 @@ class CountdownTRLAdapter:
         if self._done:
             return "Episode finished. No further combines are counted."
         result = self.env.step(f"{i} {op} {j}")
+        self._total_moves += 1
+        if result.info.get("legal"):
+            self._legal_moves += 1
         self._last_reward = result.reward
         self._done = result.done
         note = "" if result.info.get("legal") else "\nILLEGAL move (episode ended)."

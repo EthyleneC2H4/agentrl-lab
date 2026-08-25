@@ -53,7 +53,7 @@ def write_metrics_csv(log_history: list[dict], path: str | Path) -> None:
 def build_trainer(config: dict, smoke: bool):
     """构造 TRL GRPOTrainer + PEFT LoRA。仅在装有 GPU 依赖的环境可调用。"""
     import torch
-    from env_adapter import SokobanTRLAdapter, format_action_reward
+    from env_adapter import CountdownTRLAdapter, SokobanTRLAdapter, format_action_reward
     from peft import LoraConfig
     from transformers import AutoTokenizer
     from trl import GRPOConfig, GRPOTrainer
@@ -61,13 +61,24 @@ def build_trainer(config: dict, smoke: bool):
     from agentrl.envs.compact_env import ObservationCompressionWrapper
     from agentrl.envs.sokoban_mini import SokobanMini
 
-    def environment_factory() -> SokobanTRLAdapter:
-        env = ObservationCompressionWrapper(
-            SokobanMini(verbose_obs=True),
-            mode=config.get("compress_mode", "off"),
-            budget_tokens=int(config.get("budget_tokens", 48)),
+    env_name = config.get("env", "sokoban")
+
+    def environment_factory() -> SokobanTRLAdapter | CountdownTRLAdapter:
+        if env_name == "countdown":
+            # countdown 任务由适配层自采样（可解任务分布），wrapper 不适用其内部状态
+            return CountdownTRLAdapter(
+                reward_mode=config.get("reward_mode", "outcome"),
+                seed=int(config["seed"]),
+                sample_tasks=bool(config.get("sample_tasks", True)),
+            )
+        raw = SokobanMini(verbose_obs=True)
+        return SokobanTRLAdapter(
+            env=ObservationCompressionWrapper(
+                raw,
+                mode=config.get("compress_mode", "off"),
+                budget_tokens=int(config.get("budget_tokens", 48)),
+            )
         )
-        return SokobanTRLAdapter(env=env)
 
     max_steps = 100 if smoke else int(config["max_steps"])
     training_args = GRPOConfig(
