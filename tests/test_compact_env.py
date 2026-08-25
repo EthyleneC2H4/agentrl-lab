@@ -1,0 +1,72 @@
+from agentrl.envs.compact_env import (
+    ObservationCompressionWrapper,
+    compress_text,
+    count_tokens,
+)
+from agentrl.envs.sokoban_mini import SokobanMini
+
+TEXT = (
+    "STEP 12\n"
+    "URL: https://example.com/a/very/long/path/to/resource/page.html\n"
+    "The retrieval tool returned   a verbose document with    lots of\n"
+    "redundant whitespace and boilerplate text that wastes context.\n"
+    "ERROR rate limit exceeded, retry scheduled\n"
+    "POS player=(3,3) box=(4,4) target=(4,5)\n"
+    "Filler line one with little information content in it here ok.\n"
+    "TARGET box must reach (4,5) then call done"
+)
+ANCHORS = ("URL:", "ERROR", "POS ", "TARGET ")
+
+
+def test_off_passthrough():
+    assert compress_text(TEXT, "off", budget_tokens=10) == TEXT
+
+
+def test_budget_respected_all_modes():
+    for mode in ("structured", "naive_truncate", "head_only"):
+        out = compress_text(TEXT, mode, budget_tokens=24)
+        assert count_tokens(out) <= 30, f"{mode} 超预算: {count_tokens(out)}"
+
+
+def test_structured_keeps_anchors_under_tight_budget():
+    out = compress_text(TEXT, "structured", budget_tokens=12)
+    for prefix in ANCHORS:
+        assert any(ln.startswith(prefix) for ln in out.splitlines()), f"锚点 {prefix} 被丢弃"
+
+
+def test_naive_truncate_drops_middle_keeps_tail():
+    out = compress_text(TEXT, "naive_truncate", budget_tokens=20)
+    assert "...\n" in out
+    # 尾部（最后状态行）必须保留 —— 这是与 head_only 的本质区别
+    assert "then call done" in out
+
+
+def test_head_only_drops_tail():
+    out = compress_text(TEXT, "head_only", budget_tokens=20)
+    assert "...[truncated]" in out
+
+
+def test_structured_relativizes_paths_and_collapses_spaces():
+    out = compress_text(TEXT, "structured", budget_tokens=100)
+    assert "example.com/a/very/long/path/to/resource/page.html" not in out
+    assert "~/page.html" in out or "/page.html" not in out
+    assert "returned   a" not in out  # 多空格已折叠
+
+
+def test_wrapper_end_to_end_on_sokoban():
+    env = ObservationCompressionWrapper(
+        SokobanMini(verbose_obs=True), mode="structured", budget_tokens=48
+    )
+    obs = env.reset()
+    assert count_tokens(obs) <= 60
+    result = env.step("R")
+    assert "POS" in result.obs
+    assert env.total_original_tokens > env.total_compressed_tokens > 0
+    assert 0 < env.compression_ratio() < 1
+
+
+def test_wrapper_invalid_mode_raises():
+    import pytest
+
+    with pytest.raises(ValueError):
+        ObservationCompressionWrapper(SokobanMini(), mode="magic")

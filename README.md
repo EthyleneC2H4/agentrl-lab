@@ -1,0 +1,59 @@
+# AgentRL-Lab
+
+单卡可复现的多轮工具调用 Agentic RL 训练实验室（MVP）。三级火箭：toy 规划环境 → Countdown 长 horizon → 观测压缩消融（保底差异点）。
+
+> 详细提案与路线图见 `../proposals/01-agentrl-lab.md`
+
+## 快速上手
+
+```bash
+uv sync
+uv run pytest -q     # 离线全绿
+uv run agentrl demo  # 一屏看完：压缩消融 / GRPO 诊断 / SNR 过滤 / 稳定性报告
+```
+
+## 架构
+
+```
+envs/
+  base.py            最小 Env 协议（Gymnasium 同构，观测为文本）
+  sokoban_mini.py    L1a: 6x6 单箱推箱子（确定性稀疏奖励）
+  countdown.py       L1b: 长 horizon 数字游戏（turn-level 假设检验场）
+  compact_env.py     L3: ★ 观测压缩 wrapper（structured vs 同预算截断对照臂）
+rollout/
+  schema.py          轨迹 JSONL 模型（兼容 SFT 冷启动回流）
+  worker.py          薄封装 rollout（scripted/random policy）
+training/
+  grpo.py            GRPO 组相对优势：纯 Python 逻辑参考实现
+  rewards.py         outcome EM / turn-level / mixed
+  filtering.py       方差阈值 + SNR 自适应过滤（抗优势同质化）
+analysis/
+  diagnostics.py     策略熵 / Echo Trap / 组方差诊断
+```
+
+## 核心设计
+
+- **同预算对照臂**：L3 的因果主张（结构化压缩优于朴素截断）靠 `structured` vs
+  `naive_truncate`/`head_only` 在完全相同 token 预算下成立——唯一变量是压缩策略。
+- **锚点行白名单**：POS/URL/ERROR/TARGET/STEP 行永不压缩（headroomd 思想移植）。
+- **零梯度组是第一等公民**：全同 reward 组 advantage 置零 + SNR 过滤，
+  把多轮 GRPO 优势同质化问题显式建模。
+
+## 边界声明（诚实口径）
+
+本仓库是**算法逻辑参考实现**（纯 Python，无 torch）：
+`grpo.compute_group_advantages` 只做组内归一化数学，不做权重更新。
+真实训练路径 = TRL `GRPOTrainer` + LoRA + vLLM colocate（W1 主载体），
+verl agent_loop 为备选；自研边界仅限 env wrapper / rewards / filtering / compact_env。
+
+## 指标层所需资源
+
+成功率/pass@k/token 效率等数字需要真实 GPU 训练产出：
+AutoDL RTX 4090 ≈ ¥1.8–2.5/h，全程预算 ¥300–1500；
+模型权重本地加载（Qwen2.5-0.5B/1.5B，Apache-2.0），不调用付费模型 API。
+
+## Roadmap
+
+- W1–2：接 TRL GRPOTrainer 跑通真训练闭环（本仓库 envs/rewards/filtering 直接复用）
+- W3–4：L2 Search-QA 环境 + L3 五臂扫描上卡
+- W5–8：GiGPO 内核替换、评测驱动 SFT 冷启动回流
