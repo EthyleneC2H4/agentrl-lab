@@ -42,6 +42,8 @@ uv run python train/run_phase_c_ablation.py --base train/configs/countdown_grpo.
 
 1. **¥0 预演（推荐先行）**：免费 NVIDIA 端点只做推理——
    `AGENTRL_LLM_API_KEY=... uv run agentrl scan --policy llm`；
-2. **训练后复测**：LoRA checkpoint 经 vLLM serve 起 OpenAI-compatible 端点，
-   把 `AGENTRL_LLM_BASE_URL` 指向本机端口后同样跑 `agentrl scan --policy llm`。
-   两条路径共用同一扫描引擎与同预算闸门，结果直接可比。
+2. **训练后复测**：`bash scripts/serve_checkpoint.sh <ckpt_dir>`（P1-7 一键脚本：
+   默认 vLLM 原生 LoRA serve，`--merge` 先合并适配器；本机仅做参数校验、需上卡实跑）
+   起 OpenAI-compatible 端点，按脚本打印的 export 行设好 `AGENTRL_LLM_BASE_URL/MODEL`
+   后同样跑 `agentrl scan --policy llm`。
+   两条路径共用同一扫描引擎与同预算闸门（含启动前锚点下限 preflight），结果直接可比。
