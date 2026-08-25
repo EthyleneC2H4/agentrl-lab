@@ -1,9 +1,10 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
 
-from agentrl.analysis.scan import run_scan
+from agentrl.analysis.scan import probe_anchor_floor, run_scan
 
 BOUNDED = ["structured", "naive_truncate", "head_only", "oracle"]
 
@@ -70,3 +71,50 @@ def test_scan_invalid_inputs_raise(tmp_path: Path):
         run_scan("sokoban", ["structured"], 48, 1, [0], policy_kind="llm", out_dir=tmp_path)
     with pytest.raises(ValueError, match="参考解脚本策略"):
         run_scan("countdown", ["structured"], 48, 1, [0], policy_kind="scripted")
+
+
+def test_scan_preflight_rejects_nonpositive_budget(tmp_path: Path):
+    """budget<1 时 _fit_budget 产出全空观测、gate 被空洞满足——必须在参数校验即拦截。"""
+    with pytest.raises(ValueError, match="budget"):
+        run_scan("sokoban", ["naive_truncate", "head_only"], 0, 1, [0], out_dir=tmp_path)
+    with pytest.raises(ValueError, match="budget"):
+        run_scan("sokoban", BOUNDED, -3, 1, [0], out_dir=tmp_path)
+
+
+def test_scan_preflight_rejects_budget_below_anchor_floor(tmp_path: Path):
+    """★ P0-3：budget < 锚点下界时必须启动即拦截，而非跑完才由 gate 判违例。"""
+    out = tmp_path / "scan"
+    with pytest.raises(ValueError) as ei:
+        run_scan(
+            env_name="sokoban", arms=BOUNDED, budget_tokens=4,
+            episodes=1, seeds=[0], policy_kind="scripted", out_dir=out,
+        )
+    suggested = int(re.search(r"最小可行 budget=(\d+)", str(ei.value)).group(1))
+    assert suggested > 4
+    assert not (out / "sokoban").exists()  # 早退：未产生任何扫描产物
+
+
+def test_scan_preflight_countdown_boundary(tmp_path: Path):
+    """countdown 同样受检；budget 恰等于下界时放行（例外路径 token 数仍等于预算）。
+
+    臂组合必须含 naive_truncate：structured/oracle 例外路径 token 数恒相同，
+    只有截断臂能把预算门钉死在 budget 上，从而在 probe 低估 floor 时暴露违例。
+    """
+    with pytest.raises(ValueError, match="最小可行"):
+        run_scan("countdown", ["structured", "oracle", "naive_truncate"], 3, 1, [7],
+                 policy_kind="random", out_dir=tmp_path / "a")
+    floor = probe_anchor_floor("countdown", seeds=[7])
+    report = run_scan("countdown", ["structured", "oracle", "naive_truncate"],
+                      floor, 1, [7],
+                      policy_kind="random", out_dir=tmp_path / "b")
+    assert report["budget_gate"]["ok"] is True
+    assert report["budget_gate"]["max_diff"] == 0.0
+    assert report["anchor_floor_probe"] == floor
+
+
+def test_scan_preflight_skipped_without_anchor_arms(tmp_path: Path):
+    """naive/head 永不溢出（off 豁免同理）：无锚点臂时任意小预算合法。"""
+    report = run_scan("sokoban", ["naive_truncate", "head_only"], 4, 1, [0],
+                      policy_kind="scripted", out_dir=tmp_path / "scan")
+    assert report["budget_gate"]["ok"] is True
+    assert report["anchor_floor_probe"] is None

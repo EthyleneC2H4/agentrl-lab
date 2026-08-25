@@ -44,6 +44,26 @@ def _is_anchor(line: str) -> bool:
     return any(line.startswith(p) for p in _ANCHOR_PREFIXES)
 
 
+def _normalize_line(raw: str) -> str:
+    """structured/oracle 共用的行级规范化：折叠空白、URL/绝对路径相对化。"""
+    line = _MULTI_SPACE_RE.sub(" ", raw).rstrip()
+    line = _URL_RE.sub(r"\1/~/\2", line)
+    return _PATH_RE.sub(r"~/\1", line)
+
+
+def anchor_token_count(text: str) -> int:
+    """规范化后锚点行 token 总量——白名单例外的判据，亦即最小可行 budget。
+
+    与 compress_text 的 structured/oracle 分支共用同一规范化
+    （_normalize_line），保证「预检下界」与「实际压缩」口径一致。
+    """
+    return sum(
+        count_tokens(ln)
+        for raw in text.splitlines()
+        if (ln := _normalize_line(raw)) and _is_anchor(ln)
+    )
+
+
 _PAD_TOKEN = "[PAD]"
 
 
@@ -70,15 +90,7 @@ def compress_text(text: str, mode: str = "structured", budget_tokens: int = 64) 
         return text
     lines = [ln for ln in text.splitlines()]
     if mode == "structured":
-        compressed: list[str] = []
-        for raw in lines:
-            line = _MULTI_SPACE_RE.sub(" ", raw).rstrip()
-            line = _URL_RE.sub(r"\1/~/\2", line)
-            line = _PATH_RE.sub(r"~/\1", line)
-            if line and (line.strip() == "" or not line.strip()):
-                continue
-            if line:
-                compressed.append(line)
+        compressed = [ln for raw in lines if (ln := _normalize_line(raw))]
         anchors = [ln for ln in compressed if _is_anchor(ln)]
         rest = [ln for ln in compressed if not _is_anchor(ln)]
         used = sum(count_tokens(ln) for ln in anchors)
@@ -94,13 +106,9 @@ def compress_text(text: str, mode: str = "structured", budget_tokens: int = 64) 
         return _fit_budget("\n".join(anchors + kept_rest), budget_tokens)
     if mode == ORACLE:
         # 知情上界：与 structured 相同的规范化，但非锚点行全部丢弃
-        anchors_out: list[str] = []
-        for raw in lines:
-            line = _MULTI_SPACE_RE.sub(" ", raw).rstrip()
-            line = _URL_RE.sub(r"\1/~/\2", line)
-            line = _PATH_RE.sub(r"~/\1", line)
-            if line and _is_anchor(line):
-                anchors_out.append(line)
+        anchors_out = [
+            ln for raw in lines if (ln := _normalize_line(raw)) and _is_anchor(ln)
+        ]
         if sum(count_tokens(ln) for ln in anchors_out) >= budget_tokens:
             return "\n".join(anchors_out)
         return _fit_budget("\n".join(anchors_out), budget_tokens)

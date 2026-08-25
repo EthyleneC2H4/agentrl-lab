@@ -106,6 +106,16 @@ def test_oracle_budget_semantics_match_structured():
         assert count_tokens(o) <= count_tokens(s), f"budget={budget}"
 
 
+def test_anchor_token_count_is_exception_threshold():
+    from agentrl.envs.compact_env import anchor_token_count
+
+    n = anchor_token_count(TEXT)
+    assert n > 0
+    # n 即白名单例外阈值：budget < n 时溢出超预算；budget == n 时例外路径恰好 n
+    assert count_tokens(compress_text(TEXT, "structured", n - 1)) > n - 1
+    assert count_tokens(compress_text(TEXT, "structured", n)) == n
+
+
 def test_scan_arms_constant_and_wrapper_accepts_oracle():
     from agentrl.envs.compact_env import BOUNDED_ARMS, SCAN_ARMS
 

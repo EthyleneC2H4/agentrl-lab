@@ -16,8 +16,10 @@ from typing import Callable
 
 from ..envs.compact_env import (
     BOUNDED_ARMS,
+    ORACLE,
     SCAN_ARMS,
     ObservationCompressionWrapper,
+    anchor_token_count,
 )
 from ..envs.countdown import Countdown
 from ..envs.sokoban_mini import SokobanMini
@@ -41,6 +43,32 @@ _COUNTDOWN_LLM_INSTRUCTION = (
 )
 
 PolicyFactory = Callable[[int], Policy]
+
+# 依赖锚点白名单的两个臂：预算低于锚点总量时会触发白名单例外超预算
+_ANCHOR_ARMS = ("structured", ORACLE)
+_PROBE_MAX_STEPS = 200  # 与 worker.collect_trajectory 的硬上限对齐
+
+
+def probe_anchor_floor(env_name: str, seeds: list[int]) -> int:
+    """P0-3 预检探测：随机策略走一遍各种子，返回观测锚点 token 总量最大值。
+
+    这是预算下界的估计（真实策略的状态轨迹可能不同，最终裁决仍是预算门）；
+    探测只做本地 env.step、零网络开销，目的是把「跑完才发现违例」
+    提前到「启动即拦截」，避免上卡后烧钱试错。
+    """
+    worst = 0
+    for seed in seeds:
+        env = _make_env(env_name)
+        pol = _make_policy(env_name, "random", seed, None)
+        obs = env.reset(seed=seed)
+        worst = max(worst, anchor_token_count(obs))
+        done, steps = False, 0
+        while not done and steps < _PROBE_MAX_STEPS:
+            result = env.step(pol(obs))
+            worst = max(worst, anchor_token_count(result.obs))
+            done = result.done or bool(result.info.get("truncated", False))
+            steps += 1
+    return worst
 
 
 def _make_env(env_name: str):
@@ -107,8 +135,23 @@ def run_scan(
         raise ValueError(f"未知压缩臂 {unknown}，可选 {SCAN_ARMS}")
     if not seeds or episodes <= 0:
         raise ValueError("seeds 不能为空且 episodes>0")
+    if budget_tokens < 1:
+        # _fit_budget 对 budget<1 会产出全空观测，「严格相等」被空洞满足
+        raise ValueError(f"budget_tokens 必须 >=1（当前 {budget_tokens}）")
     if policy_kind == "scripted" and env_name == "countdown":
         raise ValueError("countdown 无参考解脚本策略，请用 random/llm")
+
+    # P0-3 预检：锚点臂的 budget 必须不低于锚点 token 下界，否则启动即拦截
+    floor: int | None = None
+    anchor_arms = [a for a in _ANCHOR_ARMS if a in arms]
+    if anchor_arms:
+        floor = probe_anchor_floor(env_name, seeds)
+        if budget_tokens < floor:
+            raise ValueError(
+                f"预检拦截：budget_tokens={budget_tokens} 低于锚点 token 下界 {floor}，"
+                f"{anchor_arms} 将触发白名单例外超预算、gate 必判扫描无效。"
+                f"最小可行 budget={floor}，请提高后重跑。"
+            )
 
     base = Path(out_dir) / env_name
     base.mkdir(parents=True, exist_ok=True)
@@ -168,6 +211,7 @@ def run_scan(
         "episodes": episodes * len(seeds),
         "seeds": seeds,
         "policy": policy_kind,
+        "anchor_floor_probe": floor,
         "per_arm": agg,
         "budget_gate": budget_gate,
     }
