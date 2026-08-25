@@ -1,0 +1,26 @@
+# L1a Sokoban-mini GRPO 训练配置（Qwen2.5-0.5B-Instruct，Apache-2.0）
+model_name: Qwen/Qwen2.5-0.5B-Instruct
+output_dir: runs/sokoban_grpo_s0
+
+# 优化
+learning_rate: 1.0e-4
+max_steps: 1500                # 全长；--smoke 时强制 ≤100
+per_device_train_batch_size: 8
+num_generations: 8             # GRPO 组大小 G
+max_prompt_length: 512
+max_completion_length: 32      # 动作极短，防冗长
+temperature: 1.0
+logging_steps: 5
+
+# LoRA（单卡 4090 显存友好）
+use_peft: true
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.05
+
+# 推理后端：vLLM colocate 可选（显存不足时置 false 走 transformers 生成）
+use_vllm: true
+
+# 复现与记录
+seed: 0
+report_to: none                # wandb 免费 tier 启用时改 wandb；本地 CSV 恒双写

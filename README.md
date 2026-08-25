@@ -19,16 +19,21 @@ envs/
   base.py            最小 Env 协议（Gymnasium 同构，观测为文本）
   sokoban_mini.py    L1a: 6x6 单箱推箱子（确定性稀疏奖励）
   countdown.py       L1b: 长 horizon 数字游戏（turn-level 假设检验场）
-  compact_env.py     L3: ★ 观测压缩 wrapper（structured vs 同预算截断对照臂）
+  compact_env.py     L3: ★ 观测压缩 wrapper（SCAN_ARMS 五臂全集，含 oracle 上界臂）
+llm/
+  provider.py        OpenAI-compatible 最小客户端（httpx + env 注入；测试 MockTransport 永不触网）
 rollout/
   schema.py          轨迹 JSONL 模型（兼容 SFT 冷启动回流）
-  worker.py          薄封装 rollout（scripted/random policy）
+  policy.py          统一 Policy 协议（scripted/random/llm；LLM 重试→兜底→放弃埋点）
+  worker.py          薄封装 rollout（策略可插拔）
 training/
   grpo.py            GRPO 组相对优势：纯 Python 逻辑参考实现
   rewards.py         outcome EM / turn-level / mixed
   filtering.py       方差阈值 + SNR 自适应过滤（抗优势同质化）
 analysis/
   diagnostics.py     策略熵 / Echo Trap / 组方差诊断
+  budget_check.py    ★ 五臂同预算校验器（防「比较了不同预算」致命伤）
+train/               真实训练路径（TRL environment_factory 适配层 + 入口骨架，不进 wheel）
 ```
 
 ## 核心设计
@@ -43,8 +48,20 @@ analysis/
 
 本仓库是**算法逻辑参考实现**（纯 Python，无 torch）：
 `grpo.compute_group_advantages` 只做组内归一化数学，不做权重更新。
-真实训练路径 = TRL `GRPOTrainer` + LoRA + vLLM colocate（W1 主载体），
-verl agent_loop 为备选；自研边界仅限 env wrapper / rewards / filtering / compact_env。
+真实训练路径 = TRL `GRPOTrainer` + LoRA + vLLM colocate（W1 主载体，
+经 `train/env_adapter.py` 的 `environment_factory` 适配层直连，verl 仅作最后手段）；
+自研边界仅限 env wrapper / rewards / filtering / compact_env。
+
+## 可选真实模型（免费端点）
+
+```bash
+export AGENTRL_LLM_API_KEY=...        # 或 NVIDIA_API_KEY / OPENAI_API_KEY
+uv run agentrl smoke-llm              # 一条真实 LLM rollout 冒烟
+uv run agentrl demo --policy llm      # demo 第 3 段改用真实模型（无 key 自动降级）
+```
+
+默认端点为 NVIDIA 托管免费节点（OpenAI-compatible）；key 只从环境变量读取，
+缺失时优雅降级离线路径。严禁接入任何付费 API。
 
 ## 指标层所需资源
 

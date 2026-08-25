@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from enum import Enum
+
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -10,12 +12,21 @@ from .analysis.diagnostics import stability_report
 from .envs.compact_env import MODES, ObservationCompressionWrapper, compress_text
 from .envs.countdown import Countdown
 from .envs.sokoban_mini import SokobanMini
+from .llm.provider import ChatProvider
+from .rollout.policy import LLMPolicy, Policy
 from .rollout.worker import collect_group, random_policy, scripted_sokoban_policy
 from .training.filtering import filter_by_snr
 from .training.grpo import GRPOConfig, grpo_diagnostics
 
 app = typer.Typer(help="AgentRL-Lab：单卡可复现多轮工具调用 Agentic RL 实验室（MVP）")
 console = Console()
+
+
+class RolloutPolicyKind(str, Enum):
+    """demo 可选 rollout 策略（仅影响第 3 段）。"""
+
+    scripted = "scripted"  # 历史默认：随机策略组 rollout
+    llm = "llm"
 
 
 @app.callback()
@@ -35,9 +46,48 @@ SAMPLE_TEXT = (
 )
 
 
+def _build_llm_policy(seed: int) -> LLMPolicy | None:
+    """构造 LLMPolicy；key 未配置时打印一行提示并返回 None（优雅降级）。"""
+    provider = ChatProvider()
+    if not provider.available:
+        console.print(
+            "[yellow]未检测到 AGENTRL_LLM_API_KEY，LLM 策略降级为本地策略。"
+            "配置方法见 README Provider 一节。[/yellow]"
+        )
+        return None
+    return LLMPolicy(
+        provider=provider,
+        instruction="You are solving a 6x6 Sokoban puzzle. Output exactly one move per turn.",
+        legal_actions=["U", "D", "L", "R"],
+        default_action="R",
+        max_retries=1,
+        temperature=0.7,
+        seed=seed,
+    )
+
+
+def _pick_policy(kind: RolloutPolicyKind, seed: int) -> Policy:
+    """第 3 段组 rollout 策略：默认随机（历史行为），llm 需 key 否则回退随机。"""
+    if kind == RolloutPolicyKind.llm:
+        llm_pol = _build_llm_policy(seed)
+        if llm_pol is not None:
+            return llm_pol
+    return random_policy(["U", "D", "L", "R"], seed=seed)
+
+
 @app.command()
-def demo() -> None:
-    """离线演示：观测压缩四模式对比 → GRPO 优势诊断 → SNR 过滤 → 稳定性报告。"""
+def demo(
+    policy: RolloutPolicyKind = typer.Option(
+        RolloutPolicyKind.scripted,
+        "--policy",
+        help="第 3 段 rollout 策略：默认 scripted（离线随机组），llm 需 AGENTRL_LLM_API_KEY",
+    ),
+) -> None:
+    """离线演示：观测压缩四模式对比 → GRPO 优势诊断 → SNR 过滤 → 稳定性报告。
+
+    默认（scripted）输出与历史版本逐字节一致；--policy llm 时第 3 段改用
+    真实模型 rollout，key 缺失自动降级并提示。
+    """
     console.rule("[bold]1. 观测压缩消融（同 token 预算对照臂）[/bold]")
     table = Table(title="compress_text 四模式 × budget=32 tokens")
     table.add_column("mode")
@@ -57,11 +107,11 @@ def demo() -> None:
     env = ObservationCompressionWrapper(
         SokobanMini(verbose_obs=True), mode="structured", budget_tokens=48
     )
-    policy = scripted_sokoban_policy()
+    pol = scripted_sokoban_policy()
     obs = env.reset()
     done, steps = False, 0
     while not done and steps < 20:
-        result = env.step(policy(obs))
+        result = env.step(pol(obs))
         done = result.done
         steps += 1
     console.print(
@@ -71,12 +121,17 @@ def demo() -> None:
     )
 
     console.rule("[bold]3. GRPO 组相对优势诊断（随机策略 2 组 × G=8）[/bold]")
+    if policy == RolloutPolicyKind.llm:
+        console.print("[dim]--policy llm：本段改用真实模型 rollout（每组独立构造）。[/dim]")
     cfg = GRPOConfig(group_size=8)
     groups_rewards: list[list[float]] = []
     trajs_all = []
+    llm_policies: list[LLMPolicy] = []
     for g in range(2):
-        policy = random_policy(["U", "D", "L", "R"], seed=g)
-        trajs = collect_group(SokobanMini, policy, size=cfg.group_size)
+        pol = _pick_policy(policy, seed=g)
+        if isinstance(pol, LLMPolicy):
+            llm_policies.append(pol)
+        trajs = collect_group(SokobanMini, pol, size=cfg.group_size)
         groups_rewards.append([t.total_reward for t in trajs])
         trajs_all.extend(trajs)
     diag = grpo_diagnostics(groups_rewards, cfg)
@@ -87,6 +142,16 @@ def demo() -> None:
         f"整批 SNR={snr_value:.3f}，SNR 过滤后保留组={kept_labels}"
         "（稀疏奖励下零梯度组为常态）"
     )
+    if llm_policies:
+        p = llm_policies[0]
+        sample = trajs_all[0].transitions[0] if trajs_all and trajs_all[0].transitions else None
+        console.print("[bold]LLM rollout 样例（第 1 步）[/bold]")
+        if sample is not None:
+            console.print(f"  obs[:120]={sample.obs[:120]!r}")
+            console.print(f"  reply[:120]={p.last_reply[:120]!r}")
+        console.print(
+            f"  请求次数={p.n_calls} 放弃次数(解析失败兜底)={p.n_abandoned}"
+        )
 
     console.rule("[bold]4. 稳定性诊断[/bold]")
     report = stability_report(trajs_all, groups_rewards)
@@ -103,6 +168,52 @@ def demo() -> None:
     console.print(
         "\n[green]demo 完成（全程离线）。真实训练路径（TRL+LoRA+vLLM）见 README Roadmap。[/green]"
     )
+
+
+@app.command("smoke-llm")
+def smoke_llm(
+    seed: int = typer.Option(0, "--seed", help="采样种子"),
+    max_steps: int = typer.Option(10, "--max-steps", help="最大步数"),
+) -> None:
+    """Phase A 冒烟：用真实 LLM 跑一条 Sokoban-mini rollout 并打印轨迹样例。
+
+    需要环境变量 AGENTRL_LLM_API_KEY（可选 AGENTRL_LLM_BASE_URL / MODEL）；
+    未配置时打印提示并以退出码 1 结束。
+    """
+    provider = ChatProvider()
+    if not provider.available:
+        console.print(
+            "[yellow]未检测到 API key：请设置 AGENTRL_LLM_API_KEY"
+            "（base_url/model 可选覆盖，默认 NVIDIA 免费端点）。[/yellow]"
+        )
+        raise typer.Exit(code=1)
+    console.rule(f"[bold]LLM 冒烟 rollout（model={provider.config.model}）[/bold]")
+    pol = LLMPolicy(
+        provider=provider,
+        instruction="You are solving a 6x6 Sokoban puzzle. Output exactly one move per turn.",
+        legal_actions=["U", "D", "L", "R"],
+        default_action="R",
+        max_retries=1,
+        temperature=0.7,
+        seed=seed,
+    )
+    env = SokobanMini(verbose_obs=False)
+    obs = env.reset()
+    done, steps = False, 0
+    while not done and steps < max_steps:
+        action = pol(obs)
+        result = env.step(action)
+        console.print(f"STEP {steps}: reply={pol.last_reply[:80]!r} → ACTION {action}")
+        obs = result.obs
+        done = result.done
+        steps += 1
+    solved = bool(result.info.get("solved", False))
+    console.print(
+        f"结束: steps={steps} solved={solved} total_reward={1.0 if solved else 0.0} "
+        f"请求={provider.calls} 放弃={pol.n_abandoned}"
+    )
+    if steps == 0:
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":

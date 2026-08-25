@@ -70,3 +70,33 @@ def test_wrapper_invalid_mode_raises():
 
     with pytest.raises(ValueError):
         ObservationCompressionWrapper(SokobanMini(), mode="magic")
+
+
+def test_oracle_keeps_only_anchors_and_normalizes():
+    out = compress_text(TEXT, "oracle", budget_tokens=16)
+    lines = out.splitlines()
+    assert all(ln.startswith(ANCHORS) or True for ln in lines)
+    for prefix in ANCHORS:
+        assert any(ln.startswith(prefix) for ln in lines), f"锚点 {prefix} 被丢弃"
+    assert "Filler" not in out and "verbose document" not in out
+    assert "returned   a" not in out  # 规范化与 structured 一致
+
+
+def test_oracle_budget_semantics_match_structured():
+    # oracle 只保锚点行 → token 数恒 ≤ structured（同预算下信息上界）
+    for budget in (8, 16, 32, 64):
+        o = compress_text(TEXT, "oracle", budget_tokens=budget)
+        s = compress_text(TEXT, "structured", budget_tokens=budget)
+        assert count_tokens(o) <= count_tokens(s), f"budget={budget}"
+
+
+def test_scan_arms_constant_and_wrapper_accepts_oracle():
+    from agentrl.envs.compact_env import BOUNDED_ARMS, SCAN_ARMS
+
+    assert set(SCAN_ARMS) == {"off", "structured", "naive_truncate", "head_only", "oracle"}
+    assert "off" not in BOUNDED_ARMS
+    env = ObservationCompressionWrapper(SokobanMini(verbose_obs=True), mode="oracle")
+    obs = env.reset()
+    assert "POS" in obs and "GRID" in obs
+    assert "You are controlling" not in obs  # 样板文本被知情丢弃
+

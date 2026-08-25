@@ -1,14 +1,16 @@
 """L3: compact_env —— 观测压缩 wrapper 与同预算对照臂（本案保底差异点）。
 
-四种模式：
-- off           原样透传
+五种模式（★ 五臂扫描全集 SCAN_ARMS）：
+- off           原样透传（无预算上界参照，不参与同预算 ε 校验）
 - structured    rtk 式结构化压缩：规范化空白、绝对路径相对化、锚点行永不丢弃，
                 超预算时从最低信息行开始丢（锚点行除外）
 - naive_truncate  同 token 预算朴素截断：保头保尾、挖掉中段
 - head_only       只保头部，尾部直接砍掉（对照臂）
+- oracle        同预算知情压缩上界：只保锚点行、其余全丢（以参考白名单为真值）
 
 因果主张靠「structured vs 同预算 naive_truncate/head_only」成立：
-唯一变量是压缩策略，token 预算完全一致。
+唯一变量是压缩策略，token 预算完全一致（见 analysis.budget_check 校验器）。
+oracle 为压缩质量上界参照，同样受锚点白名单约束。
 """
 
 from __future__ import annotations
@@ -19,6 +21,10 @@ from typing import Any
 from .base import Env, StepResult
 
 MODES = ("off", "structured", "naive_truncate", "head_only")
+ORACLE = "oracle"
+SCAN_ARMS = (*MODES, ORACLE)
+# 参与 ε 同预算校验的臂；off 即原始观测，作为 token 成本上界参照豁免
+BOUNDED_ARMS = ("structured", "naive_truncate", "head_only", ORACLE)
 
 # 锚点行：携带关键状态、永不压缩（headroomd 式白名单思想）
 _ANCHOR_PREFIXES = ("POS ", "URL:", "ERROR", "TARGET ", "STEP ", "GRID")
@@ -61,6 +67,16 @@ def compress_text(text: str, mode: str = "structured", budget_tokens: int = 64) 
                 kept_rest.append(ln)
                 used += t
         return "\n".join(anchors + kept_rest)
+    if mode == ORACLE:
+        # 知情上界：与 structured 相同的规范化，但非锚点行全部丢弃
+        anchors_out: list[str] = []
+        for raw in lines:
+            line = _MULTI_SPACE_RE.sub(" ", raw).rstrip()
+            line = _URL_RE.sub(r"\1/~/\2", line)
+            line = _PATH_RE.sub(r"~/\1", line)
+            if line and _is_anchor(line):
+                anchors_out.append(line)
+        return "\n".join(anchors_out)
     if mode == "naive_truncate":
         tokens = text.split()
         if len(tokens) <= budget_tokens:
@@ -73,15 +89,15 @@ def compress_text(text: str, mode: str = "structured", budget_tokens: int = 64) 
         if len(tokens) <= budget_tokens:
             return text
         return " ".join(tokens[:budget_tokens]) + "\n...[truncated]"
-    raise ValueError(f"未知压缩模式 {mode!r}，可选 {MODES}")
+    raise ValueError(f"未知压缩模式 {mode!r}，可选 {SCAN_ARMS}")
 
 
 class ObservationCompressionWrapper:
     """包装任意文本观测环境，按模式压缩观测；记录压缩统计供消融分析。"""
 
     def __init__(self, env: Env, mode: str = "structured", budget_tokens: int = 64) -> None:
-        if mode not in MODES:
-            raise ValueError(f"mode 必须是 {MODES}")
+        if mode not in SCAN_ARMS:
+            raise ValueError(f"mode 必须是 {SCAN_ARMS}")
         self.env = env
         self.mode = mode
         self.budget_tokens = budget_tokens
