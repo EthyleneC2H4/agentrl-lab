@@ -230,3 +230,65 @@ uv run python scripts/plot_curves.py   # 曲线图入 docs/
 3. `git log --oneline` + 本文勾选状态 ⇒ 定位当前 Phase；
 4. 从第一个未完成 Phase 开工；**凡涉及租卡等现金支出，先向用户请示**；
 5. 收工：pytest 绿 → 更新本文勾选 → commit。
+
+## 7. 完成度总账与缺陷清单（2026-08-25 快照，供接手者参照）
+
+基线：92 tests 全绿 / ruff clean / demo EXIT=0。**代码侧开发已收尾，剩余工作全部
+是「上卡执行 + 数字回填」与少量 P0 验证项。**
+
+### 7.1 对照 v1.0 完成态（§0 五项）
+
+| # | 完成态条目 | 状态 | 缺口 |
+|---|---|---|---|
+| 1 | L1a 真实 GRPO 训练闭环 ≥2 种子奖励曲线 | 🟡 代码就绪 | 未上卡；训练脚本未经真实 TRL 运行验证（见 P0-1） |
+| 2 | L1b outcome vs turn-level 消融 ×2 seeds | 🟡 代码就绪 | 三奖励模式+串行启动器已离线验证，未出数 |
+| 3 | ★ 五臂严格同预算扫描出数 | 🟡 引擎就绪 | 扫描/预算门/指标全链路离线闭环；待免费端点预演或上卡复测 |
+| 4 | 稳定性诊断可复现报告 | 🟡 骨架就绪 | REPORT.md 四段式+绘图脚本就绪，全部数字为占位 |
+| 5 | 一键复现（launch+config+seed） | 🟢 基本达成 | config 文件化 ✅ seed 固定 ✅ scan 一键 ✅；缺 checkpoint→serve 脚本 |
+
+### 7.2 已知缺陷与改进点
+
+**P0 —— 上卡前必须处理（否则烧钱试错）：**
+- [ ] **P0-1 `train/grpo_l1a.py` 从未真实运行过**：GRPOConfig 参数按官方文档写就，
+      与实装版本可能有出入。已知风险点：`use_vllm=True` 缺 colocate 细化配置
+      （`vllm_mode`/`vllm_gpu_memory_utilization`/`max_model_length`）；
+      `num_generations=8` 对 batch 整除约束；PEFT×`environment_factory` 组合兼容性；
+      `del tokenizer, torch` 的环境探测 hack。动作：上卡第一小时只跑 `--smoke`
+      做 API 对齐，预留 ≤2h 调参预算，不改算法语义。
+- [ ] **P0-2 真实端点通路零验证**：provider/policy 仅 MockTransport 测过。
+      免费端点的格式遵从度未知 → LLMPolicy 放弃率可能偏高。动作：有 key 后先
+      `uv run agentrl smoke-llm`；放弃率高则调 instruction/max_tokens，勿先开扫描。
+- [ ] **P0-3 扫描预算无 preflight 校验**：budget < 锚点行 token 总量时 structured/oracle
+      触发白名单例外超预算，gate 判违例发生在跑完之后（浪费算力）。动作：scan 启动前
+      加一行锚点下限检查并提示最小可行 budget（小改，含单测）。
+
+**P1 —— 上卡期间顺手完成：**
+- [ ] **P1-4 SNR 过滤训练侧未接线**：`training/filtering.py` 是纯逻辑参考，Phase E 的
+      on/off 消融需要定 TRL 集成方案（组丢弃 callback vs 数据集侧预过滤），上卡前定案。
+- [ ] **P1-5 scan llm 路径无速率控制**：免费端点限速下 4 臂 × 多种子串行会慢/429。
+      动作：先 2 回合小规模估时再放全量；必要时补 backoff 重试。
+- [ ] **P1-6 wandb 未接**：CSV 双写已可用兜底；注册免费 tier 后 `report_to: wandb` 即可。
+- [ ] **P1-7 checkpoint→vLLM serve 无一键脚本**：Phase D 复测路径已文档化（train/README），
+      待补 `scripts/serve_checkpoint.sh`。
+- [ ] **P1-8 README「Roadmap」段落仍是旧 W1–W8 文案**，与本文不同步，应指向本文。
+
+**P2 —— 记录在案，不阻塞 v1.0：**
+- P2-9 demo 第 1 段表格仍遍历四模式（MODES），oracle 臂未入表——纯展示问题；
+- P2-10 turn-level 奖励以「合法动作比例」为过程信号代理，非通用 PRM（REPORT 局限已声明）；
+- P2-11 oracle 臂的「知情」以锚点白名单为真值代理，非任务级相关性——解读结论时注意口径；
+- P2-12 `collect_trajectory` 200 步硬上限、LLMPolicy 串行调用——toy 规模够用，规模化再议；
+- P2-13 tests 以 sys.path 注入 train/ 目录，`env_adapter` 命名偏泛有碰撞风险（低概率）；
+- P2-14 provider 仅单轮 complete，无流式/工具调用协议——当前动作策略形态足够。
+
+### 7.3 建议执行顺序（租卡后）
+
+> 具体命令以上文「上卡执行日 Runbook」为准；本表只补充**每步消掉哪个缺陷**的映射。
+
+```
+Runbook ① 环境同步        ── 无缺陷项
+Runbook 前置（本地¥0）     ── agentrl smoke-llm 消 P0-2
+Runbook ② Phase B 冒烟    ── TRL API 对齐消 P0-1（≤2h 止损）；顺手加 scan preflight 消 P0-3
+Runbook ③④ B 全长/C 六run ── 与免费端点 scan 预演并行（注意 P1-5 限速）
+Runbook ⑤ Phase D 复测    ── 补 P1-7 serve 脚本
+Runbook ⑥ 收尾回填        ── SNR on/off 接线（P1-4）→ tag v1.0
+```
