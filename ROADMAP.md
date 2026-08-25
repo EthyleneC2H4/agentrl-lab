@@ -17,6 +17,10 @@
 
 ## 1. 当前状态快照（2026-08-25 第二轮：CPU 侧开发全部完成，待租卡）
 
+> **2026-08-26 第三轮增补**：本地 ¥0 缺陷清理——P0-3 scan 启动前锚点下限 preflight
+> （含单测）、P1-7 `scripts/serve_checkpoint.sh`、P1-8 README Roadmap 段同步；
+> 另新增面向 Claude Code 的 `CLAUDE.md`。基线上升至 **97 tests 全绿 / ruff clean / demo EXIT=0**。
+
 92 个离线确定性测试全绿；`uv run agentrl demo` EXIT=0（第 1 段表格数值因精确预算修复
 由 33→32、压缩率口径更新——这是招牌不变量强化的预期变化，见 Phase D 修订）。
 
@@ -225,7 +229,7 @@ uv run python scripts/plot_curves.py   # 曲线图入 docs/
 
 ## 6. 新会话上手清单
 
-1. `cd agentrl-lab && uv sync && uv run pytest -q && uv run agentrl demo` —— 确认基线全绿（92 tests / EXIT=0）；
+1. `cd agentrl-lab && uv sync && uv run pytest -q && uv run agentrl demo` —— 确认基线全绿（97 tests / EXIT=0）；
 2. 通读 `AGENTS.md` 与本文 §1–§2；
 3. `git log --oneline` + 本文勾选状态 ⇒ 定位当前 Phase；
 4. 从第一个未完成 Phase 开工；**凡涉及租卡等现金支出，先向用户请示**；
@@ -233,8 +237,8 @@ uv run python scripts/plot_curves.py   # 曲线图入 docs/
 
 ## 7. 完成度总账与缺陷清单（2026-08-25 快照，供接手者参照）
 
-基线：92 tests 全绿 / ruff clean / demo EXIT=0。**代码侧开发已收尾，剩余工作全部
-是「上卡执行 + 数字回填」与少量 P0 验证项。**
+基线：97 tests 全绿 / ruff clean / demo EXIT=0（2026-08-26 第三轮起）。**代码侧本地
+可做项已全部清零，剩余工作 = smoke-llm（待 key）+ 上卡执行 + 数字回填。**
 
 ### 7.1 对照 v1.0 完成态（§0 五项）
 
@@ -249,6 +253,15 @@ uv run python scripts/plot_curves.py   # 曲线图入 docs/
 ### 7.2 已知缺陷与改进点
 
 **P0 —— 上卡前必须处理（否则烧钱试错）：**
+- [x] **P0-3 扫描预算无 preflight 校验**（✅ 2026-08-26 本地完成）：`run_scan` 启动前
+      `probe_anchor_floor` 以随机策略探测各锚点臂的 token 下界，budget 不足即拦截并提示
+      「最小可行 budget=N」（CLI EXIT=1），不再跑完才由 gate 判违例；报告新增
+      `anchor_floor_probe` 字段。gate 仍为最终裁决（探测是估计，消息已如实声明）。
+      同轮加固（15-agent 对抗审查确认后落地）：`budget_tokens<1` 参数校验拦截
+      （防全空观测被 gate 空洞认证）、边界测试加入 naive_truncate 钉死预算门
+      （防 probe 低估回归假绿）、serve_checkpoint.sh 变量花括号/缺值守卫/bash3.2 数组加固。
+      原风险点：budget < 锚点行 token 总量时 structured/oracle 触发白名单例外超预算，
+      gate 判违例发生在跑完之后（上卡后=浪费算力）——现已提前到启动前。
 - [ ] **P0-1 `train/grpo_l1a.py` 从未真实运行过**：GRPOConfig 参数按官方文档写就，
       与实装版本可能有出入。已知风险点：`use_vllm=True` 缺 colocate 细化配置
       （`vllm_mode`/`vllm_gpu_memory_utilization`/`max_model_length`）；
@@ -268,9 +281,11 @@ uv run python scripts/plot_curves.py   # 曲线图入 docs/
 - [ ] **P1-5 scan llm 路径无速率控制**：免费端点限速下 4 臂 × 多种子串行会慢/429。
       动作：先 2 回合小规模估时再放全量；必要时补 backoff 重试。
 - [ ] **P1-6 wandb 未接**：CSV 双写已可用兜底；注册免费 tier 后 `report_to: wandb` 即可。
-- [ ] **P1-7 checkpoint→vLLM serve 无一键脚本**：Phase D 复测路径已文档化（train/README），
-      待补 `scripts/serve_checkpoint.sh`。
-- [ ] **P1-8 README「Roadmap」段落仍是旧 W1–W8 文案**，与本文不同步，应指向本文。
+- [x] **P1-7 checkpoint→vLLM serve 无一键脚本**（✅ 2026-08-26）：`scripts/serve_checkpoint.sh`
+      落地——默认 vLLM 原生 LoRA serve、`--merge` 先合并适配器；参数四分支本地已验证，
+      真实 serve 需上卡环境。train/README Phase D 路径 2 已接入引用。
+- [x] **P1-8 README「Roadmap」段落仍是旧 W1–W8 文案**（✅ 2026-08-26）：已替换为
+      指向本文的当前状态速览，本文为单一事实源。
 
 **P2 —— 记录在案，不阻塞 v1.0：**
 - P2-9 demo 第 1 段表格仍遍历四模式（MODES），oracle 臂未入表——纯展示问题；
@@ -286,8 +301,8 @@ uv run python scripts/plot_curves.py   # 曲线图入 docs/
 
 ```
 Runbook ① 环境同步        ── 无缺陷项
-Runbook 前置（本地¥0）     ── agentrl smoke-llm 消 P0-2
-Runbook ② Phase B 冒烟    ── TRL API 对齐消 P0-1（≤2h 止损）；顺手加 scan preflight 消 P0-3
+Runbook 前置（本地¥0）     ── agentrl smoke-llm 消 P0-2（P0-3 已于 08-26 本地消掉）
+Runbook ② Phase B 冒烟    ── TRL API 对齐消 P0-1（≤2h 止损）
 Runbook ③④ B 全长/C 六run ── 与免费端点 scan 预演并行（注意 P1-5 限速）
 Runbook ⑤ Phase D 复测    ── 补 P1-7 serve 脚本
 Runbook ⑥ 收尾回填        ── SNR on/off 接线（P1-4）→ tag v1.0

@@ -40,7 +40,8 @@ train/               真实训练路径（TRL environment_factory 适配层 + �
 
 - **同预算对照臂**：L3 的因果主张（结构化压缩优于朴素截断）靠 `structured` vs
   `naive_truncate`/`head_only` 在完全相同 token 预算下成立——唯一变量是压缩策略。
-- **锚点行白名单**：POS/URL/ERROR/TARGET/STEP 行永不压缩（headroomd 思想移植）。
+- **锚点行白名单**：`ANCHOR_PREFIXES` 全集（POS / URL: / ERROR / TARGET / STEP /
+  GRID / NUMBERS / ACTION_FORMAT，见 `envs/compact_env.py`）永不压缩（headroomd 思想移植）。
 - **零梯度组是第一等公民**：全同 reward 组 advantage 置零 + SNR 过滤，
   把多轮 GRPO 优势同质化问题显式建模。
 
@@ -71,6 +72,8 @@ AutoDL RTX 4090 ≈ ¥1.8–2.5/h，全程预算 ¥300–1500；
 
 ## Roadmap
 
-- W1–2：接 TRL GRPOTrainer 跑通真训练闭环（本仓库 envs/rewards/filtering 直接复用）
-- W3–4：L2 Search-QA 环境 + L3 五臂扫描上卡
-- W5–8：GiGPO 内核替换、评测驱动 SFT 冷启动回流
+阶段规划（Phase A–F）、上卡执行日 Runbook 与缺陷清单统一维护在 **`ROADMAP.md`**（单一事实源，本节不再单独维护）。
+
+当前状态速览：CPU 侧开发已收尾——Phase A ✅；B/C/D/E 代码就绪待上卡；
+下一步 = 配置免费端点 key 执行 `agentrl smoke-llm` 冒烟 → 用户批准租卡 →
+按 Runbook 顺序执行 B→C→D→E → 数字回填 `docs/REPORT.md` → tag v1.0。
