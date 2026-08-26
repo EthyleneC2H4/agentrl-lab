@@ -33,6 +33,20 @@
 > （25%→~67%，单一事实源 `scan.SOKOBAN_LLM_INSTRUCTION/COUNTDOWN_LLM_INSTRUCTION`）；
 > P1-5 预演实测出「先探活再估时」SOP 与 P2-15 熔断候选。key 只经环境变量注入，
 > 从未入库。
+>
+> **2026-08-26 第六轮增补**：21-agent 对抗式评审（4 视角查找 + 默认反驳验证）后
+> 修复全部确认缺陷——① `filter_by_snr` 补 min_var 参数透传（snr 模式曾静默忽略）；
+> ② `snr_reward` 三模式统一走分组路径，off 埋点同构（n_groups 曾恒为 0 的矛盾值）、
+> min_var 贯通链打通（曾被硬编码 0.2 顶替）；③ **yaml 1.1 裸 `off` 解析成布尔
+> False 的接线陷阱**（新接线测试捕获：原实现会在训练首 batch 才炸「未知 mode:
+> False」，现构造期归一化早失败 + yaml 加引号）；④ provider 重试参数构造期校验；
+> ⑤ 存量 test_policy 注入 sleep 替身（消除 ~4.5s 真实退避睡眠，全组测试 4.6s→0.3s）；
+> ⑥ scan 死常量 `_COUNTDOWN_LLM_INSTRUCTION` 删除 + 调优指令内容钉死测试；
+> ⑦ grpo_l1a 提取 `reward_func_from_config` 纯逻辑使 yaml→trainer 接线可离线锚定；
+> ⑧ LLM 失败聚类修正：worker 记录 `llm_abandoned_flags`，兜底动作不再计入合法尝试
+> （全弃轨迹归 no_attempt 而非 wrong_math）。基线上升至 **138 tests 全绿**。
+> llm scan 预演第二次尝试仍因免费池延迟未落首臂（35 分钟后中止），
+> 结论并入 REPORT 局限节。
 
 92 个离线确定性测试全绿；`uv run agentrl demo` EXIT=0（第 1 段表格数值因精确预算修复
 由 33→32、压缩率口径更新——这是招牌不变量强化的预期变化，见 Phase D 修订）。
@@ -258,7 +272,7 @@ uv run python scripts/plot_curves.py   # 曲线图入 docs/
 
 ## 7. 完成度总账与缺陷清单（2026-08-25 快照，供接手者参照）
 
-基线：121 tests 全绿 / ruff clean / demo EXIT=0（2026-08-26 第四轮起）。**本地与免费端点
+基线：138 tests 全绿 / ruff clean / demo EXIT=0（2026-08-26 第六轮起）。**本地与免费端点
 可做项已全部清零（P0-2/P1-5 已消），剩余工作 = 上卡执行 + 数字回填。**
 
 ### 7.1 对照 v1.0 完成态（§0 五项）
@@ -337,8 +351,8 @@ uv run python scripts/plot_curves.py   # 曲线图入 docs/
 - P2-12 `collect_trajectory` 200 步硬上限、LLMPolicy 串行调用——toy 规模够用，规模化再议；
 - P2-13 tests 以 sys.path 注入 train/ 目录，`env_adapter` 命名偏泛有碰撞风险（低概率）；
 - P2-14 provider 仅单轮 complete，无流式/工具调用协议——当前动作策略形态足够；
-- P2-15 scan llm 路径无熔断：免费池整池宕机时双链重试放大延迟（实测 35 分钟未完成
-      首臂），候选改进 = 连续 N 步放弃即中止并提示探活。
+- P2-15 scan llm 路径无熔断：免费池整池宕机时双链重试放大延迟（两次实测均 35 分钟
+      未完成首臂、已中止），候选改进 = 连续 N 步放弃即中止并提示探活。
 
 ### 7.3 建议执行顺序（租卡后）
 
