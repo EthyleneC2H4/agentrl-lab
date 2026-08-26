@@ -1,87 +1,206 @@
-# AgentRL-Lab
+<p align="right"><b>English</b> | <a href="README.zh-CN.md">简体中文</a></p>
 
-单卡可复现的多轮工具调用 Agentic RL 训练实验室（MVP）。三级火箭：toy 规划环境 → Countdown 长 horizon → 观测压缩消融（保底差异点）。
+<h1 align="center">🧪 AgentRL-Lab</h1>
 
-> 详细提案与路线图见 `../proposals/01-agentrl-lab.md`
+<p align="center">
+  <strong>A single-GPU, fully reproducible lab for multi-turn tool-calling agentic RL</strong><br>
+  Pure-Python algorithm core · TRL-powered training path · five-arm same-budget ablation
+</p>
 
-## 快速上手
+<p align="center">
+  <a href="#quick-start"><img alt="python" src="https://img.shields.io/badge/python-3.11%2B-blue"></a>
+  <a href="#testing-philosophy-mock-first"><img alt="tests" src="https://img.shields.io/badge/tests-138%20passed-brightgreen"></a>
+  <img alt="lint" src="https://img.shields.io/badge/lint-ruff-red">
+  <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-green"></a>
+  <img alt="gpu" src="https://img.shields.io/badge/hardware-single%20GPU-orange">
+</p>
+
+---
+
+## Why
+
+Multi-turn tool-calling agentic RL with sparse outcome rewards has two well-known pain points:
+
+1. **Advantage homogenization** — when every rollout in a group succeeds or fails together,
+   GRPO's group-relative advantages are all zero and the gradient dies;
+2. **Observation bloat** — long-horizon tool outputs crowd the context window, while naive
+   truncation throws away the state lines that matter.
+
+AgentRL-Lab splits both problems into measurable, reproducible ablations on **deterministic
+toy environments** — a three-stage rocket: Sokoban-mini (planning) → Countdown (long horizon)
+→ the five-arm observation-compression comparison — our floor: a controlled ablation that
+stands on its own even before any GPU run.
+Everything runs offline: a green `pytest` needs no network, no GPU, and no API keys.
+
+## Highlights
+
+- **Pluggable pipeline**: `Env → Policy → rollout worker → Trajectory → analysis/training`.
+  A new environment only needs the minimal `reset()/step()` protocol; a policy is just a
+  callable `policy(obs) -> action` (scripted / random / LLM implementations are hot-swappable).
+- **Pure algorithm reference implementation**: the library core (`src/agentrl`) has no torch
+  dependency — `grpo.py` does only group-normalized advantage math. The real training path
+  lives separately in `train/` (TRL `GRPOTrainer` + LoRA + vLLM colocate) and never ships in the wheel.
+- **★ Same-budget five-arm ablation**: four compression arms `structured / naive_truncate /
+  head_only / oracle` compared step-by-step under an **exactly equal token budget** (enforced
+  by an ε-gate checker), with the uncompressed `off` arm as an exempt cost upper bound —
+  compression strategy is the *only* variable.
+- **Anchor-line whitelist**: eight categories of critical state lines (POS / URL / ERROR /
+  TARGET / STEP / GRID / NUMBERS / ACTION_FORMAT) are never compressed — a lower-bound
+  guarantee on retained structured information.
+- **Zero-gradient groups as first-class citizens**: identical-reward groups get their
+  advantages explicitly zeroed; variance/SNR group filtering plus the training-side TRL wiring
+  (dead groups return None for a whole group — TRL's documented unscorable semantics,
+  to be confirmed in the first GPU smoke test) model homogenization head-on.
+- **Free-models-only discipline**: paid APIs are forbidden. Three sanctioned paths (local
+  weights / NVIDIA free endpoint / user-authorized free endpoints); keys enter only via
+  environment variables, and missing keys never fake a run — the library degrades to
+  deterministic mocks and the CLI tells you what it did.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph env["Environments envs/"]
+        E1["SokobanMini"]
+        E2["Countdown"]
+        W["ObservationCompressionWrapper<br/>★ five arms"]
+    end
+    subgraph pol["Policies rollout/"]
+        P["scripted / random / llm<br/>policy(obs)->action"]
+    end
+    subgraph out["Trajectories & analysis"]
+        T["Trajectory JSONL"]
+        G["budget_check ε-gate<br/>metrics anchor survival<br/>failure clustering"]
+        D["diagnostics<br/>entropy / Echo Trap"]
+    end
+    subgraph alg["Algorithms training/ (pure Python)"]
+        A1["GRPO group-relative advantages"]
+        A2["SNR / variance filtering"]
+    end
+    subgraph trn["Training train/ (TRL, not in wheel)"]
+        R["GRPOTrainer + LoRA + vLLM<br/>env_adapter bridge"]
+    end
+    env --> P --> T --> G & D
+    T --> A1 & A2 --> R
+```
+
+```
+src/agentrl/
+  envs/
+    base.py            Minimal Env protocol (Gymnasium-like; observations are strings)
+    sokoban_mini.py    L1a: 6x6 single-box Sokoban (deterministic sparse reward)
+    countdown.py       L1b: long-horizon arithmetic game (turn-level signal testbed)
+    compact_env.py     L3: ★ observation-compression wrapper (SCAN_ARMS + anchor whitelist)
+  rollout/
+    schema.py          Trajectory JSONL models (SFT cold-start compatible)
+    policy.py          Unified Policy protocol; LLMPolicy retry → fallback → abandon telemetry
+    worker.py          Thin rollout loop (per-step info snapshots + llm_abandoned_flags)
+  training/
+    grpo.py            Group-relative advantages, pure-Python reference implementation
+    rewards.py         outcome / turn-level / mixed reward conventions
+    filtering.py       Variance-threshold + adaptive SNR filtering (group_keep_mask)
+  analysis/
+    metrics.py         Success rate / token efficiency / failure clustering
+    budget_check.py    ★ Same-budget checker (a violated gate invalidates the comparison)
+    scan.py            Five-arm scan engine (anchor-floor preflight + anchor survival)
+    diagnostics.py     Policy entropy / Echo Trap / group-variance stability diagnostics
+  llm/
+    provider.py        Minimal OpenAI-compatible client (exponential backoff, injectable sleep)
+train/                 Real training path: env_adapter / snr_reward / grpo_l1a / configs
+notebooks/             Failure-mode clustering analysis (Phase C DoD)
+scripts/               plot_curves / one-command checkpoint serving
+```
+
+## Quick Start
 
 ```bash
-uv sync
-uv run pytest -q     # 离线全绿
-uv run agentrl demo  # 一屏看完：压缩消融 / GRPO 诊断 / SNR 过滤 / 稳定性报告
+git clone https://github.com/EthyleneC2H4/agentrl-lab.git
+cd agentrl-lab
+uv sync                # install dependencies (uv-managed, uv.lock committed)
+
+uv run pytest -q       # 138 offline deterministic tests, all green (no network)
+uv run ruff check .    # lint clean
+uv run agentrl demo    # one screen: compression ablation → GRPO diagnostics → SNR filter → stability report
 ```
 
-## 架构
-
-```
-envs/
-  base.py            最小 Env 协议（Gymnasium 同构，观测为文本）
-  sokoban_mini.py    L1a: 6x6 单箱推箱子（确定性稀疏奖励）
-  countdown.py       L1b: 长 horizon 数字游戏（turn-level 假设检验场）
-  compact_env.py     L3: ★ 观测压缩 wrapper（SCAN_ARMS 五臂全集，含 oracle 上界臂）
-llm/
-  provider.py        OpenAI-compatible 最小客户端（httpx + env 注入；测试 MockTransport 永不触网）
-rollout/
-  schema.py          轨迹 JSONL 模型（兼容 SFT 冷启动回流）
-  policy.py          统一 Policy 协议（scripted/random/llm；LLM 重试→兜底→放弃埋点）
-  worker.py          薄封装 rollout（策略可插拔）
-training/
-  grpo.py            GRPO 组相对优势：纯 Python 逻辑参考实现
-  rewards.py         outcome EM / turn-level / mixed
-  filtering.py       方差阈值 + SNR 自适应过滤（抗优势同质化）
-analysis/
-  diagnostics.py     策略熵 / Echo Trap / 组方差诊断
-  budget_check.py    ★ 五臂同预算校验器（防「比较了不同预算」致命伤）
-train/               真实训练路径（TRL environment_factory 适配层 + 入口骨架，不进 wheel）
-```
-
-## 核心设计
-
-- **同预算对照臂**：L3 的因果主张（结构化压缩优于朴素截断）靠 `structured` vs
-  `naive_truncate`/`head_only` 在完全相同 token 预算下成立——唯一变量是压缩策略。
-- **锚点行白名单**：`ANCHOR_PREFIXES` 全集（POS / URL: / ERROR / TARGET / STEP /
-  GRID / NUMBERS / ACTION_FORMAT，见 `envs/compact_env.py`）永不压缩（headroomd 思想移植）。
-- **零梯度组是第一等公民**：全同 reward 组 advantage 置零 + SNR 过滤，
-  把多轮 GRPO 优势同质化问题显式建模。
-
-## 边界声明（诚实口径）
-
-本仓库是**算法逻辑参考实现**（纯 Python，无 torch）：
-`grpo.compute_group_advantages` 只做组内归一化数学，不做权重更新。
-真实训练路径 = TRL `GRPOTrainer` + LoRA + vLLM colocate（W1 主载体，
-经 `train/env_adapter.py` 的 `environment_factory` 适配层直连，verl 仅作最后手段）；
-自研边界仅限 env wrapper / rewards / filtering / compact_env。
-
-## 可选真实模型（免费端点）
+### Five-arm scan
 
 ```bash
-export AGENTRL_LLM_API_KEY=...        # 或 NVIDIA_API_KEY / OPENAI_API_KEY
-uv run agentrl smoke-llm              # 一条真实 LLM rollout 冒烟
-uv run agentrl demo --policy llm      # demo 第 3 段改用真实模型（无 key 自动降级）
+uv run agentrl scan --env sokoban    # scripted/random policies validate the full path offline
+# Artifacts land in <out>/<env>/ (default runs/scan/sokoban/):
+# per-arm trajectory JSONL + report.json (main table + budget-gate report)
 ```
 
-默认端点为 NVIDIA 托管免费节点（OpenAI-compatible）；key 只从环境变量读取，
-缺失时优雅降级离线路径。严禁接入任何付费 API。
+The scan ships with two guards: a **preflight anchor-floor probe** (rejects budgets below the
+anchor-token lower bound before you waste a run) and the post-run **budget gate** (the four
+bounded arms must match token-for-token at every step, or the whole comparison is void).
 
-也可切换到其他 OpenAI-compatible 免费端点（三元组全经环境变量注入，例如
-用户已授权的 OpenCode Zen 免费模型池——只准使用 `-free` 后缀模型）：
+### Real-LLM smoke test (free endpoints, optional)
+
+```bash
+export AGENTRL_LLM_API_KEY=...          # falls back to NVIDIA_API_KEY / OPENAI_API_KEY
+uv run agentrl smoke-llm                # one real LLM rollout
+uv run agentrl demo --policy llm        # demo stage 3 switches to the real model
+uv run agentrl scan --env countdown --policy llm   # real-model five-arm preview
+```
+
+Defaults to NVIDIA's hosted free endpoint; any OpenAI-compatible free service works too:
 
 ```bash
 export AGENTRL_LLM_BASE_URL=https://opencode.ai/zen/v1
-export AGENTRL_LLM_MODEL=laguna-s-2.1-free   # 实测直答格式遵从度最好的免费档
+export AGENTRL_LLM_MODEL=laguna-s-2.1-free
+# ↑ best format compliance among the free tiers we measured;
+#   free pools fluctuate — probe with smoke-llm before committing to a full scan
 ```
 
-## 指标层所需资源
+> Keys are read from environment variables only and never committed. Without a key,
+> `demo --policy llm` falls back to the offline policy with a hint, while `smoke-llm` and
+> `scan --policy llm` print a hint and exit non-zero rather than fake a run.
+> This project **forbids all paid APIs** — that is a hard constraint, not a suggestion.
 
-成功率/pass@k/token 效率等数字需要真实 GPU 训练产出：
-AutoDL RTX 4090 ≈ ¥1.8–2.5/h，全程预算 ¥300–1500；
-模型权重本地加载（Qwen2.5-0.5B/1.5B，Apache-2.0），不调用付费模型 API。
+## Training path (GPU required)
 
-## Roadmap
+```bash
+# Smoke first: ≤100 steps to verify gradient flow
+uv run python train/grpo_l1a.py --config train/configs/sokoban_grpo.yaml --smoke
+# Phase C: three-reward-config serial ablation (reuses the same GPU hours)
+uv run python train/run_phase_c_ablation.py --base train/configs/countdown_grpo.yaml
+```
 
-阶段规划（Phase A–F）、上卡执行日 Runbook 与缺陷清单统一维护在 **`ROADMAP.md`**（单一事实源，本节不再单独维护）。
+- Trainer: TRL `GRPOTrainer` + LoRA (r=16) + bf16; vLLM colocate optional (colocate
+  parameters get aligned during the first GPU smoke hour — ROADMAP P0-1);
+- Models: Qwen2.5-0.5B/1.5B (Apache-2.0), pre-downloaded via the hf-mirror, loaded fully offline;
+- SNR filtering plugs in as a single composed reward function (outcome + format score; dead
+  groups return None for the whole group — TRL's documented unscorable semantics, verified at
+  GPU smoke time), toggled by `snr_filter: off|variance|snr` —
+  see [`train/README.md`](train/README.md) for the design rationale;
+- Checkpoint → evaluation in one command: `bash scripts/serve_checkpoint.sh <ckpt_dir>`.
 
-当前状态速览：CPU 侧开发已收尾——Phase A ✅；B/C/D/E 代码就绪待上卡；
-下一步 = 配置免费端点 key 执行 `agentrl smoke-llm` 冒烟 → 用户批准租卡 →
-按 Runbook 顺序执行 B→C→D→E → 数字回填 `docs/REPORT.md` → tag v1.0。
+Status: **CPU-side development is complete**; Phases B–E await GPU execution.
+The execution order and runbook live in [`ROADMAP.md`](ROADMAP.md).
+
+## Testing philosophy (mock-first)
+
+Every external dependency (models / endpoints / network) has a deterministic test double:
+
+- LLM tests inject fake responses via `httpx.MockTransport` — **the network is never touched**;
+- Provider backoff sleeps are injectable and asserted step-by-step (retry sequences pinned,
+  the whole suite finishes in seconds);
+- Definition of done: `uv run pytest -q` green + `uv run agentrl demo` EXIT=0, both offline.
+
+Three signature invariants (read the matching tests before changing code): exact-equal token
+budgets, zero-gradient groups as first-class citizens, anchor lines never compressed.
+
+## Documentation map
+
+| Document | Contents |
+|---|---|
+| [`ROADMAP.md`](ROADMAP.md) | Single source of truth: phases, GPU-day runbook, defect ledger |
+| [`AGENTS.md`](AGENTS.md) | Engineering conventions & collaboration details |
+| [`train/README.md`](train/README.md) | Training-path guide & SNR-filter wiring design |
+| [`docs/REPORT.md`](docs/REPORT.md) | Results-report skeleton (numbers backfilled after GPU runs) |
+| [`notebooks/failure_cases.ipynb`](notebooks/failure_cases.ipynb) | Failure-mode clustering analysis |
+
+## License
+
+[MIT](LICENSE)
