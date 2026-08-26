@@ -64,6 +64,14 @@ uv run agentrl demo --policy llm      # demo 第 3 段改用真实模型（无 k
 默认端点为 NVIDIA 托管免费节点（OpenAI-compatible）；key 只从环境变量读取，
 缺失时优雅降级离线路径。严禁接入任何付费 API。
 
+也可切换到其他 OpenAI-compatible 免费端点（三元组全经环境变量注入，例如
+用户已授权的 OpenCode Zen 免费模型池——只准使用 `-free` 后缀模型）：
+
+```bash
+export AGENTRL_LLM_BASE_URL=https://opencode.ai/zen/v1
+export AGENTRL_LLM_MODEL=laguna-s-2.1-free   # 实测直答格式遵从度最好的免费档
+```
+
 ## 指标层所需资源
 
 成功率/pass@k/token 效率等数字需要真实 GPU 训练产出：

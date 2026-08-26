@@ -47,7 +47,7 @@ uv run python train/run_phase_c_ablation.py --base train/configs/countdown_grpo.
 
 ## 硬约束（不可协商）
 
-1. **禁止一切付费 API**。真实模型只有两条合法路径：(a) 本地权重推理/训练（Qwen2.5-0.5B/1.5B，Apache-2.0）；(b) NVIDIA 免费端点 `https://integrate.api.nvidia.com/v1`。key 只从环境变量读取（`AGENTRL_LLM_API_KEY`，回退 `NVIDIA_API_KEY`/`OPENAI_API_KEY`），缺失时优雅降级 mock 并打印提示。严禁硬编码服务端点或密钥。
+1. **禁止一切付费 API**。真实模型只有三条合法路径：(a) 本地权重推理/训练（Qwen2.5-0.5B/1.5B，Apache-2.0）；(b) NVIDIA 免费端点 `https://integrate.api.nvidia.com/v1`；(c) 用户明确授权的第三方免费端点（2026-08-26 已授权 OpenCode Zen `https://opencode.ai/zen/v1`，只准用 `-free` 后缀模型）。key 只从环境变量读取（`AGENTRL_LLM_API_KEY`，回退 `NVIDIA_API_KEY`/`OPENAI_API_KEY`），缺失时优雅降级 mock 并打印提示。严禁硬编码服务端点或密钥。
 2. **GPU 租金是现金支出，动之前必须获得用户明确批准。** 未批准前所有工作限于本地 CPU 可完成部分。
 3. **mock-first**：每个外部依赖（模型/端点/网络）必须有确定性测试替身；任何改动后 `uv run pytest -q` 必须离线全绿、`uv run agentrl demo` 必须 EXIT=0。LLM 测试用 httpx.MockTransport 注入，永不触网。
 

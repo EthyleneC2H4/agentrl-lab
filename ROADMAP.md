@@ -27,6 +27,12 @@
 > 定案文档见 `train/README`）、Phase C 失败案例 notebook 骨架（`notebooks/failure_cases.ipynb`，
 > 两态端到端验证）。基线上升至 **121 tests 全绿**。至此**一切能离线做的都已做完**，
 > 剩余全部为「待 key」或「待租卡」项。
+>
+> **2026-08-26 第五轮增补**：用户授权 OpenCode Zen 免费端点（硬约束新增路径 (c)，
+> 仅 `-free` 模型）——P0-2 真实链路冒烟通过（EXIT=0），指令合规率调优固化
+> （25%→~67%，单一事实源 `scan.SOKOBAN_LLM_INSTRUCTION/COUNTDOWN_LLM_INSTRUCTION`）；
+> P1-5 预演实测出「先探活再估时」SOP 与 P2-15 熔断候选。key 只经环境变量注入，
+> 从未入库。
 
 92 个离线确定性测试全绿；`uv run agentrl demo` EXIT=0（第 1 段表格数值因精确预算修复
 由 33→32、压缩率口径更新——这是招牌不变量强化的预期变化，见 Phase D 修订）。
@@ -72,9 +78,13 @@ reward 三模式 + 自采样可解任务分布（穷举验证器单测）、`run
 
 ## 2. 硬约束（不可协商）
 
-1. **免费资源红线**：禁止一切付费 API。真实模型只有两条合法路径：
+1. **免费资源红线**：禁止一切付费 API。真实模型只有三条合法路径：
    (a) 本地权重推理/训练（Qwen2.5-0.5B/1.5B，Apache-2.0，权重免费下载本地加载）；
-   (b) NVIDIA 托管 Nemotron 免费端点（OpenAI-compatible：base_url=`https://integrate.api.nvidia.com/v1`，key 从环境变量读取，**严禁写死进代码或提交进仓库**）。
+   (b) NVIDIA 托管 Nemotron 免费端点（OpenAI-compatible：base_url=`https://integrate.api.nvidia.com/v1`）；
+   (c) 用户明确授权的第三方**免费**端点——2026-08-26 已授权 OpenCode Zen
+   （base_url=`https://opencode.ai/zen/v1`，**只准使用 `-free` 后缀模型**；实测可用性波动大，
+   冒烟结论见 §7.2 P0-2）。
+   三条路径的 key/base_url/model 一律从环境变量读取，**严禁写死进代码或提交进仓库**。
 2. **GPU 租金属现金支出，动之前必须获得用户明确批准**：AutoDL RTX 4090 ≈ ¥1.8–2.5/h，全程预算上限 ¥1500（提案 §7）。未获批准前，所有工作限于本地 CPU 可完成部分（Phase A 全部、B–E 的代码准备）。
 3. **mock-first**：每个外部依赖（模型/端点/网络）必须有确定性测试替身；任何改动后 `uv run pytest -q` 必须离线全绿、`uv run agentrl demo` 必须 EXIT=0。
 4. **工程规格**：Python ≥3.11；src 布局；uv 管理（uv.lock 入库）；ruff `line-length=100`、`select=["E","F","I","W"]`；CLI 用 Typer（保留 `@app.callback()`）+ rich（输出含 `[...]` 字面量时注意 markup 吞括号陷阱，详见 AGENTS.md）。
@@ -120,10 +130,11 @@ D 若走免费端点则 ¥0。建议按 4090 × 24–48h 计费预算（≈¥50�
 B/C/D/E 代码就绪（适配层/入口/配置/串行启动器/扫描引擎/报告骨架）。CPU 侧再无必做项。
 
 剩余三件 **¥0 可选项**（不阻塞任何后续工作）：
-- [ ] 配置 `NVIDIA_API_KEY` 后执行 `uv run agentrl smoke-llm`——免费端点冒烟，验证 LLMPolicy 全链路；
-- [ ] （可选）`uv run agentrl scan --policy llm` 免费端点小规模预演——受限于免费节点速率，
-      产出仅作非正式预演表，**不作为最终数字**；
-- [ ] （可选）失败案例 notebook 骨架 / REPORT.md 排版打磨。
+- [x] （✅ 2026-08-26 经 OpenCode Zen 免费模型执行）`uv run agentrl smoke-llm`——LLMPolicy
+      全链路真实验证通过（EXIT=0），并按 P0-2 预案完成指令合规率调优（详见 §7.2 P0-2）；
+- [x] （✅ 2026-08-26 执行遇池级宕机，运营结论入 P1-5）`uv run agentrl scan --policy llm`
+      小规模预演——未获有效数字；结论：先探活再估时的 SOP 必须遵守；
+- [x] （✅ 2026-08-26）失败案例 notebook 骨架（`notebooks/failure_cases.ipynb`）。
 
 **其余一切均为「上卡执行项」**：Phase B 冒烟→全长 → C 六 run 串行 → D 正式五臂扫描 →
 E 数字回填 + tag v1.0。这正是统一训练会话的内容，见下方 Runbook。
@@ -247,8 +258,8 @@ uv run python scripts/plot_curves.py   # 曲线图入 docs/
 
 ## 7. 完成度总账与缺陷清单（2026-08-25 快照，供接手者参照）
 
-基线：121 tests 全绿 / ruff clean / demo EXIT=0（2026-08-26 第四轮起）。**代码侧本地
-可做项已全部清零，剩余工作 = smoke-llm（待 key）+ 上卡执行 + 数字回填。**
+基线：121 tests 全绿 / ruff clean / demo EXIT=0（2026-08-26 第四轮起）。**本地与免费端点
+可做项已全部清零（P0-2/P1-5 已消），剩余工作 = 上卡执行 + 数字回填。**
 
 ### 7.1 对照 v1.0 完成态（§0 五项）
 
@@ -278,9 +289,21 @@ uv run python scripts/plot_curves.py   # 曲线图入 docs/
       `num_generations=8` 对 batch 整除约束；PEFT×`environment_factory` 组合兼容性；
       `del tokenizer, torch` 的环境探测 hack。动作：上卡第一小时只跑 `--smoke`
       做 API 对齐，预留 ≤2h 调参预算，不改算法语义。
-- [ ] **P0-2 真实端点通路零验证**：provider/policy 仅 MockTransport 测过。
-      免费端点的格式遵从度未知 → LLMPolicy 放弃率可能偏高。动作：有 key 后先
-      `uv run agentrl smoke-llm`；放弃率高则调 instruction/max_tokens，勿先开扫描。
+- [x] **P0-2 真实端点通路零验证**（✅ 2026-08-26 经 OpenCode Zen 免费模型消除）：
+      全链路（provider→LLMPolicy→rollout→埋点）真实端到端跑通，smoke EXIT=0。
+      关键发现与处置：
+      - 免费小模型格式遵从度确实低：原英文指令下 laguna-s-2.1-free 合规率仅 25%
+        （常输出字面量 `None`/空串，放弃率 7/10 步）；
+      - 按「放弃率高则调 instruction」预案做三变体对照实验（各 12 次）：中文化 +
+        「禁止输出 None/解释」+ 示例行 → 合规率升至 ~67%；已固化为
+        `scan.SOKOBAN_LLM_INSTRUCTION / COUNTDOWN_LLM_INSTRUCTION`
+        （cli 与 scan 共用单一事实源）；
+      - max_tokens=32 对直答型免费模型足够；nemotron 系为思考型，64 token 内不出动作，
+        若换用需大幅提高 max_tokens 或关思考；
+      - P1-5 provider 层退避实战生效：单条冒烟 HTTP 尝试 24 次 > 逻辑请求上限 20
+        （429/5xx 自动重试吸收了免费节点波动）；
+      - 免费池可用性波动大：deepseek-v4-flash-free 探测时上游不可用，同 key 不同时刻
+        结果不同——正式预演/复测前应先逐模型探活。
 
 **P1 —— 上卡期间顺手完成：**
 - [x] **P1-4 SNR 过滤训练侧未接线**（✅ 2026-08-26 本地定案+落地）：经 TRL v1.10
@@ -291,10 +314,15 @@ uv run python scripts/plot_curves.py   # 曲线图入 docs/
       off/variance/snr 三模式）+ `train/snr_reward.py` + yaml `snr_filter` 开关
       （off 与旧双列求和逐值等价）；定案文档与上卡必验项见 `train/README`。
       剩余 = 上卡冒烟实测 None 语义（已并入 P0-1 冒烟清单）。
-- [ ] **P1-5 scan llm 路径无速率控制**（部分完成）：✅ provider 层指数退避重试已落地
+- [x] **P1-5 scan llm 路径无速率控制**（✅ 2026-08-26）：provider 层指数退避重试已落地
       （429/5xx/httpx 传输错误自动重试，指数退避 ∨ Retry-After、max_delay 截断，
-      sleep 注入可测；LLMPolicy 的格式重试链路不受影响）。剩余 = 有 key 后先
-      2 回合小规模估时再放全量（并入 smoke-llm 后的预演步骤）。
+      sleep 注入可测；LLMPolicy 的格式重试链路不受影响），并在真实冒烟中实战生效
+      （HTTP 尝试 24 次 > 逻辑请求上限 20）。小规模预演实测结论：免费池**随时可能整池
+      下线**——laguna 冒烟时可用、扫描中途即 "Endpoint is unavailable"（快速失败 ~1.5s），
+      整池宕机时每步最多 6 次 HTTP 尝试的退避+策略双链重试会显著放大延迟，
+      预演 35 分钟未能完成首臂即人工止损。**正式预演/复测 SOP：逐模型探活 →
+      ≤2 回合估时 → 通过后再放全量；探活不过直接换模型或改期。**
+      （候选改进记 P2：scan llm 路径加「连续 N 步放弃即熔断中止」。）
 - [ ] **P1-6 wandb 未接**：CSV 双写已可用兜底；注册免费 tier 后 `report_to: wandb` 即可。
 - [x] **P1-7 checkpoint→vLLM serve 无一键脚本**（✅ 2026-08-26）：`scripts/serve_checkpoint.sh`
       落地——默认 vLLM 原生 LoRA serve、`--merge` 先合并适配器；参数四分支本地已验证，
@@ -308,7 +336,9 @@ uv run python scripts/plot_curves.py   # 曲线图入 docs/
 - P2-11 oracle 臂的「知情」以锚点白名单为真值代理，非任务级相关性——解读结论时注意口径；
 - P2-12 `collect_trajectory` 200 步硬上限、LLMPolicy 串行调用——toy 规模够用，规模化再议；
 - P2-13 tests 以 sys.path 注入 train/ 目录，`env_adapter` 命名偏泛有碰撞风险（低概率）；
-- P2-14 provider 仅单轮 complete，无流式/工具调用协议——当前动作策略形态足够。
+- P2-14 provider 仅单轮 complete，无流式/工具调用协议——当前动作策略形态足够；
+- P2-15 scan llm 路径无熔断：免费池整池宕机时双链重试放大延迟（实测 35 分钟未完成
+      首臂），候选改进 = 连续 N 步放弃即中止并提示探活。
 
 ### 7.3 建议执行顺序（租卡后）
 
@@ -316,7 +346,8 @@ uv run python scripts/plot_curves.py   # 曲线图入 docs/
 
 ```
 Runbook ① 环境同步        ── 无缺陷项
-Runbook 前置（本地¥0）     ── agentrl smoke-llm 消 P0-2（P0-3 已于 08-26 本地消掉）
+Runbook 前置（本地¥0）     ── 无缺陷项（P0-2/P0-3/P1-5 均已于 08-26 消掉；
+                              免费端点预演按 P1-5 SOP 先探活）
 Runbook ② Phase B 冒烟    ── TRL API 对齐消 P0-1（≤2h 止损）
 Runbook ③④ B 全长/C 六run ── 与免费端点 scan 预演并行（注意 P1-5 限速）
 Runbook ⑤ Phase D 复测    ── 补 P1-7 serve 脚本
