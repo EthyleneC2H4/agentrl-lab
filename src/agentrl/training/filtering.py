@@ -39,3 +39,35 @@ def filter_by_snr(
         return [], overall
     kept = variance_threshold_filter(group_rewards)
     return kept, overall
+
+
+def group_keep_mask(
+    group_rewards: list[list[float]],
+    mode: str = "off",
+    min_var: float = 1e-4,
+    min_snr: float = 1.0,
+) -> tuple[list[bool], dict[str, float]]:
+    """组级过滤决策 → 逐组 keep 布尔 + 埋点统计（P1-4 训练侧接线的纯逻辑核心）。
+
+    - off     ：全保留（消融对照臂）；
+    - variance：组内方差 < min_var 的零区分度组丢弃；
+    - snr     ：整批 SNR < min_snr 时全弃，否则同 variance 规则。
+                单组批次 SNR 恒为 0 → snr 模式下必被丢弃（文档化行为，
+                训练配置应保证每步 ≥2 组，或改用 variance 模式）。
+    """
+    n_groups = len(group_rewards)
+
+    def _stats(n_kept: int, batch_snr: float) -> dict[str, float]:
+        return {"n_groups": n_groups, "n_kept": n_kept, "batch_snr": batch_snr}
+
+    if mode == "off":
+        return [True] * n_groups, _stats(n_groups, snr(group_rewards))
+    if mode == "snr":
+        kept, overall = filter_by_snr(group_rewards, min_snr=min_snr)
+    elif mode == "variance":
+        kept = variance_threshold_filter(group_rewards, min_var=min_var)
+        overall = snr(group_rewards)
+    else:
+        raise ValueError(f"未知 snr_filter mode: {mode}（可选 off|variance|snr）")
+    keep_set = set(kept)
+    return [i in keep_set for i in range(n_groups)], _stats(len(kept), overall)

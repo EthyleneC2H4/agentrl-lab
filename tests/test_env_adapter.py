@@ -24,7 +24,7 @@ def test_sokoban_move_tool_and_reward():
     for action in SOLUTION:
         obs = adapter.move(action)
         assert isinstance(obs, str) and len(obs) > 0
-    assert adapter.get_reward() == 1.0
+    assert adapter._outcome_reward() == 1.0
 
 
 def test_sokoban_illegal_action_gets_feedback_not_crash():
@@ -32,7 +32,7 @@ def test_sokoban_illegal_action_gets_feedback_not_crash():
     adapter.reset()
     out = adapter.move("Z")  # 非法动作 → 工具返回错误文本，模型可自纠
     assert "Invalid action" in out
-    assert adapter.get_reward() == 0.0
+    assert adapter._outcome_reward() == 0.0
 
 
 def test_sokoban_after_done_moves_ignored():
@@ -42,9 +42,9 @@ def test_sokoban_after_done_moves_ignored():
     adapter.reset()
     for action in SOLUTION:
         adapter.move(action)
-    assert adapter.get_reward() == 1.0
+    assert adapter._outcome_reward() == 1.0
     adapter.move("R")  # 终局后的调用不计分也不崩
-    assert adapter.get_reward() == 1.0
+    assert adapter._outcome_reward() == 1.0
 
 
 def test_countdown_tool_flow():
@@ -52,14 +52,14 @@ def test_countdown_tool_flow():
     adapter.reset()
     adapter.combine(0, "*", 1)   # 8*4=32
     adapter.combine(0, "//", 1)  # 32//2=16 == target
-    assert adapter.get_reward() == 1.0
+    assert adapter._outcome_reward() == 1.0
 
 
 def test_countdown_illegal_ends_with_zero():
     adapter = CountdownTRLAdapter([8, 4, 2], target=16)
     adapter.reset()
     adapter.combine(0, "+", 0)  # i==j 非法 → 终局 0 分
-    assert adapter.get_reward() == 0.0
+    assert adapter._outcome_reward() == 0.0
 
 
 def test_format_reward_trl_signature():
@@ -73,7 +73,7 @@ def test_countdown_reward_mode_turn_vs_outcome():
     bad = CountdownTRLAdapter([8, 4, 2], target=16, reward_mode="turn")
     bad.reset()
     bad.combine(0, "+", 0)  # i==j 非法 → 终局
-    assert bad.get_reward() == 0.0
+    assert bad._outcome_reward() == 0.0
 
     # 两步全合法未解出：outcome 分量 0，turn 比例 1.0
     mixed = CountdownTRLAdapter([8, 4, 2], target=16, reward_mode="mixed", lam=0.5)
@@ -81,7 +81,7 @@ def test_countdown_reward_mode_turn_vs_outcome():
     mixed.combine(1, "-", 2)   # 4-2=2 合法 → 剩 [2,8]（结果前置）
     mixed.combine(1, "//", 0)  # 8//2=4 ≠ 16 合法但终局
     assert mixed._total_moves == 2 and mixed._legal_moves == 2
-    assert mixed.get_reward() == 0.5 * 1.0
+    assert mixed._outcome_reward() == 0.5 * 1.0
 
 
 def test_countdown_sampled_tasks_are_solvable():

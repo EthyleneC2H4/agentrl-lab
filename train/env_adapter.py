@@ -3,7 +3,12 @@
 TRL 约定（GRPOTrainer environment_factory，transformers>=5.2.0）：
 - 环境类公开方法自动注册为模型可调用的工具（需类型注解 + Google 风格 docstring）；
 - `reset()` 在每次 rollout 开始时调用，返回字符串则追加到最后一条 user 消息；
-- `get_reward()` 可选：环境从自身内部状态给 outcome 奖励。
+- 名为 `get_reward()` 的方法会被自动包装成独立奖励列（多列求和合成）。
+
+P1-4 定案（见 train/README「SNR 过滤接线方案」）：奖励方法命名为
+`_outcome_reward`（下划线私有）——既避开 `get_reward` 自动包装产生第二奖励列
+（多列并存时组过滤返回 None 无效），又避开公开方法被注册为模型可调用工具。
+outcome 由 train/snr_reward.build_snr_reward_func 构造的单列 reward func 读取。
 
 本模块只依赖 agentrl 本体与标准库，可离线单测；trl/torch 仅在训练脚本中延迟导入。
 """
@@ -28,7 +33,7 @@ COUNTDOWN_INSTRUCTION = (
 
 
 class SokobanTRLAdapter:
-    """Sokoban-mini 的 TRL 环境适配：move 为工具，get_reward 出 outcome。"""
+    """Sokoban-mini 的 TRL 环境适配：move 为工具，_outcome_reward 出 outcome。"""
 
     def __init__(self, env: Env | None = None) -> None:
         self.env: Env = env if env is not None else SokobanMini(verbose_obs=True)
@@ -43,8 +48,8 @@ class SokobanTRLAdapter:
         self._done = False
         return SOKOBAN_INSTRUCTION
 
-    def get_reward(self) -> float:
-        """环境自有奖励：解出 +1，其余 0（稀疏 outcome 口径）。"""
+    def _outcome_reward(self) -> float:
+        """outcome 奖励：解出 +1，其余 0（稀疏口径；下划线=不参与 TRL 自动包装）。"""
         return self._last_reward
 
     def move(self, action: str) -> str:
@@ -69,7 +74,7 @@ class SokobanTRLAdapter:
 
 
 class CountdownTRLAdapter:
-    """Countdown 的 TRL 环境适配：combine 为工具，get_reward 出 outcome。
+    """Countdown 的 TRL 环境适配：combine 为工具，_outcome_reward 出 outcome。
 
     reward_mode（Phase C 消融开关）：
     - outcome ：仅终局解出 +1（稀疏）
@@ -123,8 +128,8 @@ class CountdownTRLAdapter:
         self._done = False
         return f"{COUNTDOWN_INSTRUCTION}\n{obs}"
 
-    def get_reward(self) -> float:
-        """环境自有奖励，按 reward_mode 三档输出。"""
+    def _outcome_reward(self) -> float:
+        """outcome 奖励，按 reward_mode 三档输出（下划线=不参与 TRL 自动包装）。"""
         solved_reward = self._last_reward
         turn_ratio = self._legal_moves / self._total_moves if self._total_moves else 0.0
         if self.reward_mode == "outcome":
@@ -168,9 +173,10 @@ def countdown_legal_ops() -> tuple[str, ...]:
 
 
 def format_action_reward(completions, **kwargs) -> list[float]:
-    """trainer-owned 辅助格式奖励：回复含 `ACTION: <token>` 记 1，否则 0。
+    """辅助格式奖励分量：回复含 `ACTION: <token>` 记 1，否则 0。
 
-    与环境自有 get_reward 相加构成总奖励（TRL 约定：多奖励源求和）。
+    P1-4 起不再作为独立奖励列传给 GRPOTrainer（多列并存会使组过滤失效），
+    改由 train/snr_reward.build_snr_reward_func 与 outcome 合成为单列。
     """
     import re
 

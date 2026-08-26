@@ -17,6 +17,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+from snr_reward import build_snr_reward_func  # noqa: E402  纯逻辑，无重依赖
+
 SOKOBAN_ACTIONS = ["U", "D", "L", "R"]
 
 
@@ -53,7 +55,7 @@ def write_metrics_csv(log_history: list[dict], path: str | Path) -> None:
 def build_trainer(config: dict, smoke: bool):
     """构造 TRL GRPOTrainer + PEFT LoRA。仅在装有 GPU 依赖的环境可调用。"""
     import torch
-    from env_adapter import CountdownTRLAdapter, SokobanTRLAdapter, format_action_reward
+    from env_adapter import CountdownTRLAdapter, SokobanTRLAdapter
     from peft import LoraConfig
     from transformers import AutoTokenizer
     from trl import GRPOConfig, GRPOTrainer
@@ -109,10 +111,18 @@ def build_trainer(config: dict, smoke: bool):
         )
     tokenizer = AutoTokenizer.from_pretrained(config["model_name"])
     del tokenizer, torch  # 仅验证环境可用性；trainer 自行加载模型
+    # P1-4：单列合成 reward func（outcome+格式分），snr_filter != off 时按组过滤死组。
+    # mode=off 与旧双列求和逐值等价；过滤语义与埋点见 train/snr_reward.py。
+    reward_func = build_snr_reward_func(
+        num_generations=int(config["num_generations"]),
+        mode=str(config.get("snr_filter", "off")),
+        min_var=float(config.get("snr_min_var", 1e-4)),
+        min_snr=float(config.get("snr_min_snr", 1.0)),
+    )
     return GRPOTrainer(
         model=config["model_name"],
         args=training_args,
-        reward_funcs=[format_action_reward],
+        reward_funcs=[reward_func],
         environment_factory=environment_factory,
         peft_config=peft_config,
     )

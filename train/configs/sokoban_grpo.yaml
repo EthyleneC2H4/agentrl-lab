@@ -23,6 +23,11 @@ lora_dropout: 0.05
 # 推理后端：vLLM colocate 可选（显存不足时置 false 走 transformers 生成）
 use_vllm: true
 
+# P1-4 SNR 组过滤（Phase E on/off 消融开关）：off | variance | snr
+snr_filter: off
+snr_min_var: 0.0001
+snr_min_snr: 1.0
+
 # 复现与记录
 seed: 0
 report_to: none                # wandb 免费 tier 启用时改 wandb；本地 CSV 恒双写

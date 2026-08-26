@@ -1,0 +1,102 @@
+"""P1-4 训练侧接线测试：单列合成 reward func 的组过滤语义（离线，无 trl）。"""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "train"))
+
+from snr_reward import build_snr_reward_func  # noqa: E402
+
+
+class _FakeEnv:
+    """最小环境替身：只暴露 _outcome_reward（与真实 adapter 对齐）。"""
+
+    def __init__(self, outcome: float) -> None:
+        self._outcome = outcome
+
+    def _outcome_reward(self) -> float:
+        return self._outcome
+
+
+def _call(func, outcomes: list[float], completions: list[str] | None = None):
+    comps = completions if completions is not None else ["ACTION: R"] * len(outcomes)
+    envs = [_FakeEnv(o) for o in outcomes]
+    return func(prompts=None, completions=comps, environments=envs)
+
+
+def test_off_mode_returns_plain_sum_no_none():
+    func = build_snr_reward_func(num_generations=2, mode="off")
+    out = _call(func, [1.0, 1.0, 0.0, 0.0])
+    assert out == [2.0, 2.0, 1.0, 1.0]  # outcome + 格式分(全 1)
+    assert all(v is not None for v in out)
+    assert not any(v is None for v in out)
+
+
+def test_off_mode_matches_legacy_dual_column_sum():
+    """mode=off 与旧「env 列 + 格式列」求和逐值等价（对照臂不漂移）。"""
+    func = build_snr_reward_func(num_generations=8, mode="off")
+    outcomes = [1.0, 0.0, 0.5, 0.0]
+    completions = ["ACTION: U", "garbage", "", "ACTION: L"]
+    out = _call(func, outcomes, completions)
+    expected = [
+        o + (1.0 if any(k in c for k in ("ACTION:", "ACTION：")) else 0.0)
+        for o, c in zip(outcomes, completions)
+    ]
+    assert out == expected
+
+
+def test_variance_mode_drops_dead_group_to_none():
+    # G=2；scores=[1,1]（全同死组）→ None；[2,1] 有区分 → 保留
+    func = build_snr_reward_func(num_generations=2, mode="variance", min_var=1e-4)
+    out = _call(func, [0.0, 0.0, 1.0, 0.0])
+    assert out[:2] == [None, None]
+    assert out[2:] == [2.0, 1.0]
+
+
+def test_snr_mode_batch_below_threshold_drops_all():
+    # 两组均值相同 → 无组间信号 → 整批丢弃
+    func = build_snr_reward_func(num_generations=2, mode="snr", min_snr=10.0)
+    out = _call(func, [1.0, 0.0, 0.0, 1.0])
+    assert out == [None] * 4
+
+
+def test_kept_groups_preserve_order_and_values():
+    func = build_snr_reward_func(num_generations=3, mode="variance", min_var=1e-4)
+    outcomes = [1.0, 0.0, 0.0, 0.5, 0.5, 0.5]
+    # 组0 scores=[2,0,1] 有方差保留；组1 scores=[0.5,0.5,0.5] 死组
+    comps = ["ACTION: A", "x", "ACTION: B", "y", "z", "w"]
+    out = _call(func, outcomes, comps)
+    assert out[:3] == [2.0, 0.0, 1.0]
+    assert out[3:] == [None, None, None]
+
+
+def test_non_divisible_batch_raises():
+    func = build_snr_reward_func(num_generations=8, mode="variance")
+    with pytest.raises(ValueError, match="num_generations"):
+        _call(func, [1.0, 0.0, 0.0])
+
+
+def test_missing_environments_raises():
+    func = build_snr_reward_func(num_generations=2, mode="off")
+    with pytest.raises(ValueError, match="environments"):
+        func(prompts=None, completions=["ACTION: R"], environments=None)
+
+
+def test_last_stats_recorded():
+    func = build_snr_reward_func(num_generations=2, mode="variance", min_var=1e-4)
+    assert func.last_stats == {"n_groups": 0, "n_kept": 0, "batch_snr": 0.0}
+    _call(func, [1.0, 1.0, 1.0, 0.0])
+    assert func.last_stats["n_groups"] == 2
+    assert func.last_stats["n_kept"] == 1
+
+
+def test_invalid_num_generations_rejected_at_build():
+    with pytest.raises(ValueError, match="num_generations"):
+        build_snr_reward_func(num_generations=0)
+
+
+def test_empty_batch_returns_empty():
+    func = build_snr_reward_func(num_generations=2, mode="snr")
+    assert _call(func, []) == []

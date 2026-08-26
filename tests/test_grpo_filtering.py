@@ -1,4 +1,9 @@
-from agentrl.training.filtering import filter_by_snr, snr, variance_threshold_filter
+from agentrl.training.filtering import (
+    filter_by_snr,
+    group_keep_mask,
+    snr,
+    variance_threshold_filter,
+)
 from agentrl.training.grpo import GRPOConfig, compute_group_advantages, grpo_diagnostics
 
 
@@ -51,3 +56,58 @@ def test_filter_by_snr_empty_batch_returns_zero():
     kept, overall = filter_by_snr([], min_snr=0.5)
     assert kept == []
     assert overall == 0.0
+
+
+# ---- P1-4：组级过滤决策 → 逐组 keep 布尔（训练侧接线的纯逻辑核心） ----
+
+def test_group_keep_mask_off_keeps_all():
+    groups = [[1.0, 0.0], [0.5, 0.5], [1.0, 1.0]]  # 含零方差组
+    keep, stats = group_keep_mask(groups, mode="off")
+    assert keep == [True, True, True]
+    assert stats["n_groups"] == 3
+    assert stats["n_kept"] == 3
+
+
+def test_group_keep_mask_variance_mode_drops_zero_var():
+    groups = [[1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]
+    keep, stats = group_keep_mask(groups, mode="variance", min_var=1e-4)
+    assert keep == [False, True, False]
+    assert stats["n_kept"] == 1
+    assert stats["n_groups"] == 3
+
+
+def test_group_keep_mask_snr_mode_batch_below_threshold_drops_all():
+    # 组间无信号（均值相同）→ 整批 SNR 低 → snr 模式全弃
+    groups = [[0.0, 1.0], [1.0, 0.0]]
+    keep, _stats = group_keep_mask(groups, mode="snr", min_snr=10.0)
+    assert keep == [False, False]
+
+
+def test_group_keep_mask_snr_mode_high_signal_keeps_discriminative():
+    # 前两组判别性强（含噪声、方差达标），第三组零方差 → 仅死组被丢
+    groups = [[1.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.5, 0.5, 0.5]]
+    keep, stats = group_keep_mask(groups, mode="snr", min_snr=0.1)
+    assert keep == [True, True, False]
+    assert stats["batch_snr"] > 0.1
+    assert stats["n_kept"] == 2
+
+
+def test_group_keep_mask_empty_batch():
+    for mode in ("off", "variance", "snr"):
+        keep, stats = group_keep_mask([], mode=mode)
+        assert keep == []
+        assert stats == {"n_groups": 0, "n_kept": 0, "batch_snr": 0.0}
+
+
+def test_group_keep_mask_unknown_mode_raises():
+    import pytest
+
+    with pytest.raises(ValueError, match="mode"):
+        group_keep_mask([[1.0]], mode="nope")
+
+
+def test_group_keep_mask_single_group_snr_mode_dropped():
+    # 单组批次无从谈组间信号 → snr 模式下整批丢弃（文档化行为）
+    keep, stats = group_keep_mask([[1.0, 0.0]], mode="snr", min_snr=1.0)
+    assert keep == [False]
+    assert stats["batch_snr"] == 0.0

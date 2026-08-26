@@ -1,0 +1,81 @@
+"""P1-4：SNR 组过滤训练侧接线 —— 单列合成 reward func（离线可测，零 trl 依赖）。
+
+定案依据（TRL v1.10 调研结论，详见 train/README「SNR 过滤接线方案」）：
+- reward func 对某行返回 None 且**所有**奖励列皆 None → 该行进入 unscorable_mask：
+  剔出组 baseline（nanmean/nanstd 忽略）、advantage 强制 0（官方文档化语义）；
+- 多奖励列并存时单列返回 None 无效（nansum 合成，其余列照常计分）
+  → 本模块把 outcome + 格式分合成单列后再做组过滤；
+- adapter 奖励方法命名为 `_outcome_reward`：避开 get_reward 自动包装
+  （防多列）与公开方法被注册为模型可调用工具。
+
+组连续性前提：单进程下 RepeatSampler 保证同组行连续排列；本实验室限定单卡，
+成立。多卡场景本函数会因局部切片不整除而显式报错（见 _group_scores）。
+None 语义与分组连续性须在上卡冒烟时实测验证（P0-1 预留项）。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from env_adapter import format_action_reward
+
+from agentrl.training.filtering import group_keep_mask
+
+
+def build_snr_reward_func(
+    num_generations: int,
+    mode: str = "off",
+    min_var: float = 1e-4,
+    min_snr: float = 1.0,
+) -> Callable[..., list[float | None]]:
+    """构造 TRL reward func：outcome+格式分合成单列，按组做 SNR/方差过滤。
+
+    返回的函数符合 TRL 文档签名约定（prompts, completions, environments=..., **kw）：
+    - mode="off"      ：纯合成直通，行为与旧双列求和逐字节等价（消融对照臂）；
+    - mode="variance" ：组内方差 < min_var 的死组整组返回 None（剔出 loss/baseline）；
+    - mode="snr"      ：整批 SNR < min_snr 时全弃，否则同 variance 规则。
+
+    埋点：函数属性 `last_stats` 记录最近一步的 n_groups/n_kept/batch_snr，
+    供训练循环日志或 Phase E 稳定性诊断读取。
+    """
+    if num_generations < 1:
+        raise ValueError(f"num_generations 必须 >=1（当前 {num_generations}）")
+
+    def snr_reward_func(
+        prompts, completions, environments=None, **kwargs
+    ) -> list[float | None]:
+        del prompts, kwargs
+        if environments is None:
+            raise ValueError(
+                "snr_reward_func 需要 environments kwarg（environment_factory 路径）；"
+                "非 agentic 路径请直接用 env_adapter.format_action_reward"
+            )
+        if len(environments) != len(completions):
+            raise ValueError(
+                f"environments({len(environments)}) 与 completions({len(completions)}) 数量不一致"
+            )
+        fmt = format_action_reward(completions)
+        scores = [env._outcome_reward() + f for env, f in zip(environments, fmt)]
+        snr_reward_func.last_stats = {"n_groups": 0, "n_kept": len(scores), "batch_snr": 0.0}
+        if mode == "off" or not scores:
+            return scores
+        groups = _group_scores(scores, num_generations)
+        keep, stats = group_keep_mask(groups, mode=mode, min_var=min_var, min_snr=min_snr)
+        snr_reward_func.last_stats = stats
+        out: list[float | None] = []
+        for g, keep_g in enumerate(keep):
+            out.extend(groups[g] if keep_g else [None] * num_generations)
+        return out
+
+    snr_reward_func.last_stats = {"n_groups": 0, "n_kept": 0, "batch_snr": 0.0}
+    return snr_reward_func
+
+
+def _group_scores(scores: list[float], num_generations: int) -> list[list[float]]:
+    """按 RepeatSampler 连续分组约定切成 G 行一组；不整除即配置错误。"""
+    if len(scores) % num_generations:
+        raise ValueError(
+            f"批大小 {len(scores)} 不能被 num_generations={num_generations} 整除"
+            "（多卡局部切片或配置错误；本模块仅支持单卡路径）"
+        )
+    return [scores[i : i + num_generations] for i in range(0, len(scores), num_generations)]
