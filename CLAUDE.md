@@ -14,7 +14,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 uv sync                                   # 安装依赖（uv 管理，uv.lock 入库）
-uv run pytest -q                          # 全部测试必须离线全绿（基线 97 passed）
+uv run pytest -q                          # 全部测试必须离线全绿（基线 121 passed）
 uv run pytest tests/test_compact_env.py   # 单个测试文件
 uv run ruff check .                       # lint：line-length=100，select=["E","F","I","W"]
 uv run agentrl demo                       # 离线演示，必须 EXIT=0；默认路径输出逐字节不变是硬要求
@@ -36,7 +36,8 @@ uv run python train/run_phase_c_ablation.py --base train/configs/countdown_grpo.
 - `analysis/budget_check.py` 五臂同预算校验器（ε 门）：bounded 四臂每步输出恒等于 budget（补 [PAD]/截断）；off 即原始透传、豁免校验。预算门违例的对比无效，禁止据此下结论。
 - `analysis/scan.py` + CLI `scan` 是扫描引擎：轨迹 JSONL + 聚合主表 + 锚点存活率 + 预算门报告。
 - `training/`（grpo/rewards/filtering）与 `analysis/`（diagnostics/metrics）消费 Trajectory 做组相对优势、SNR 过滤、稳定性诊断（策略熵/Echo Trap）、失败模式聚类。
-- `train/env_adapter.py` 把 `envs.base.Env` 包成 TRL `environment_factory` 的 environment 类（reset/get_reward/工具方法），是库本体与真实训练之间唯一的桥。
+- `train/env_adapter.py` 把 `envs.base.Env` 包成 TRL `environment_factory` 的 environment 类（reset/_outcome_reward/工具方法）；`train/snr_reward.py` 把 outcome+格式分合成单列并按组做 SNR 过滤（P1-4 定案：整组返回 None = TRL unscorable 语义，多列并存会使过滤失效）。两者是库本体与真实训练之间的桥。
+- `llm/provider.py` 内置指数退避重试（429/5xx/传输错误；sleep 可注入以便离线测试）。
 
 ## 招牌不变量（改代码前先看对应测试）
 

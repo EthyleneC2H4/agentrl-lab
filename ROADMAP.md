@@ -20,6 +20,13 @@
 > **2026-08-26 第三轮增补**：本地 ¥0 缺陷清理——P0-3 scan 启动前锚点下限 preflight
 > （含单测）、P1-7 `scripts/serve_checkpoint.sh`、P1-8 README Roadmap 段同步；
 > 另新增面向 Claude Code 的 `CLAUDE.md`。基线上升至 **97 tests 全绿 / ruff clean / demo EXIT=0**。
+>
+> **2026-08-26 第四轮增补**：剩余本地项清零——P1-5 provider 层指数退避重试
+> （429/5xx/传输错误，Retry-After 感知，sleep 注入可测）、P1-4 SNR 过滤训练侧接线定案
+> + 离线可测实现（`train/snr_reward.py` 单列合成 + `filtering.group_keep_mask`，
+> 定案文档见 `train/README`）、Phase C 失败案例 notebook 骨架（`notebooks/failure_cases.ipynb`，
+> 两态端到端验证）。基线上升至 **121 tests 全绿**。至此**一切能离线做的都已做完**，
+> 剩余全部为「待 key」或「待租卡」项。
 
 92 个离线确定性测试全绿；`uv run agentrl demo` EXIT=0（第 1 段表格数值因精确预算修复
 由 33→32、压缩率口径更新——这是招牌不变量强化的预期变化，见 Phase D 修订）。
@@ -48,7 +55,7 @@ reward 三模式 + 自采样可解任务分布（穷举验证器单测）、`run
 | `analysis/budget_check.py` | ★ 同预算校验器（ε 门，off 豁免） | ✅ |
 | `analysis/metrics.py` | 成功率 / token 效率 / 锚点存活率 / 失败聚类 | ✅ |
 | `analysis/scan.py` + CLI scan | ★ 五臂扫描引擎（JSONL + 主表 + 预算门报告） | ✅ |
-| `train/env_adapter.py` | ★ TRL environment_factory 适配层（含 reward 三模式/任务自采样） | ✅ |
+| `train/env_adapter.py` + `train/snr_reward.py` | ★ TRL environment_factory 适配层（reward 三模式/任务自采样）+ P1-4 单列 SNR 组过滤 reward func | ✅ |
 | `train/grpo_l1a.py` + configs + run_phase_c_ablation.py | 训练入口骨架 / yaml ×2 / 串行消融启动器 | ✅ 骨架 |
 | `docs/REPORT.md` + `scripts/plot_curves.py` | 报告骨架 / 曲线绘制（matplotlib 延迟导入） | ✅ 骨架 |
 
@@ -189,8 +196,11 @@ uv run python scripts/plot_curves.py   # 曲线图入 docs/
       outcome/turn/mixed + 自采样可解任务分布（穷举验证器保证有解）；`configs/countdown_grpo.yaml`；
       串行启动器 `run_phase_c_ablation.py`（--dry-run 离线验证通过）
 - [ ] 上卡执行：outcome vs turn-level vs mixed 三配置 ×2 种子（一条命令串行跑完）
-- [ ] 失败案例 notebook：错误模式聚类（聚类函数已就绪：`analysis/metrics.failure_breakdown`，
-      no_attempt / format_error / wrong_math；notebook 待真实轨迹数据回填）
+- [x] （骨架就绪 ✅ 2026-08-26）失败案例 notebook：`notebooks/failure_cases.ipynb`
+      消费 scan JSONL → `analysis/metrics.failure_breakdown` 错误模式聚类
+      （no_attempt / format_error / wrong_math）+ 失败轨迹抽样展示；
+      离线 random 数据两态（有数据/空态指引）端到端验证通过，
+      待真实 LLM 轨迹回填正式数字
 **DoD**：三种 reward 的最终成功率与样本效率对比表；notebook 入库。
 
 ### Phase D：★ compact_env 五臂扫描（保底差异点，优先级高于一切扩展）
@@ -229,7 +239,7 @@ uv run python scripts/plot_curves.py   # 曲线图入 docs/
 
 ## 6. 新会话上手清单
 
-1. `cd agentrl-lab && uv sync && uv run pytest -q && uv run agentrl demo` —— 确认基线全绿（97 tests / EXIT=0）；
+1. `cd agentrl-lab && uv sync && uv run pytest -q && uv run agentrl demo` —— 确认基线全绿（121 tests / EXIT=0）；
 2. 通读 `AGENTS.md` 与本文 §1–§2；
 3. `git log --oneline` + 本文勾选状态 ⇒ 定位当前 Phase；
 4. 从第一个未完成 Phase 开工；**凡涉及租卡等现金支出，先向用户请示**；
@@ -237,7 +247,7 @@ uv run python scripts/plot_curves.py   # 曲线图入 docs/
 
 ## 7. 完成度总账与缺陷清单（2026-08-25 快照，供接手者参照）
 
-基线：97 tests 全绿 / ruff clean / demo EXIT=0（2026-08-26 第三轮起）。**代码侧本地
+基线：121 tests 全绿 / ruff clean / demo EXIT=0（2026-08-26 第四轮起）。**代码侧本地
 可做项已全部清零，剩余工作 = smoke-llm（待 key）+ 上卡执行 + 数字回填。**
 
 ### 7.1 对照 v1.0 完成态（§0 五项）
@@ -271,15 +281,20 @@ uv run python scripts/plot_curves.py   # 曲线图入 docs/
 - [ ] **P0-2 真实端点通路零验证**：provider/policy 仅 MockTransport 测过。
       免费端点的格式遵从度未知 → LLMPolicy 放弃率可能偏高。动作：有 key 后先
       `uv run agentrl smoke-llm`；放弃率高则调 instruction/max_tokens，勿先开扫描。
-- [ ] **P0-3 扫描预算无 preflight 校验**：budget < 锚点行 token 总量时 structured/oracle
-      触发白名单例外超预算，gate 判违例发生在跑完之后（浪费算力）。动作：scan 启动前
-      加一行锚点下限检查并提示最小可行 budget（小改，含单测）。
 
 **P1 —— 上卡期间顺手完成：**
-- [ ] **P1-4 SNR 过滤训练侧未接线**：`training/filtering.py` 是纯逻辑参考，Phase E 的
-      on/off 消融需要定 TRL 集成方案（组丢弃 callback vs 数据集侧预过滤），上卡前定案。
-- [ ] **P1-5 scan llm 路径无速率控制**：免费端点限速下 4 臂 × 多种子串行会慢/429。
-      动作：先 2 回合小规模估时再放全量；必要时补 backoff 重试。
+- [x] **P1-4 SNR 过滤训练侧未接线**（✅ 2026-08-26 本地定案+落地）：经 TRL v1.10
+      源码调研否决 callback（无张量干预通道）与数据集侧预过滤（分组在 trainer 内部），
+      定案 = **单列合成 reward func 组过滤**——TRL 文档化语义「整组返回 None → 行进
+      unscorable_mask，剔出 baseline 且 advantage 强制 0」；adapter 奖励方法改私有
+      `_outcome_reward` 避开自动包装多列。落地：`filtering.group_keep_mask`（纯逻辑，
+      off/variance/snr 三模式）+ `train/snr_reward.py` + yaml `snr_filter` 开关
+      （off 与旧双列求和逐值等价）；定案文档与上卡必验项见 `train/README`。
+      剩余 = 上卡冒烟实测 None 语义（已并入 P0-1 冒烟清单）。
+- [ ] **P1-5 scan llm 路径无速率控制**（部分完成）：✅ provider 层指数退避重试已落地
+      （429/5xx/httpx 传输错误自动重试，指数退避 ∨ Retry-After、max_delay 截断，
+      sleep 注入可测；LLMPolicy 的格式重试链路不受影响）。剩余 = 有 key 后先
+      2 回合小规模估时再放全量（并入 smoke-llm 后的预演步骤）。
 - [ ] **P1-6 wandb 未接**：CSV 双写已可用兜底；注册免费 tier 后 `report_to: wandb` 即可。
 - [x] **P1-7 checkpoint→vLLM serve 无一键脚本**（✅ 2026-08-26）：`scripts/serve_checkpoint.sh`
       落地——默认 vLLM 原生 LoRA serve、`--merge` 先合并适配器；参数四分支本地已验证，
@@ -305,5 +320,5 @@ Runbook 前置（本地¥0）     ── agentrl smoke-llm 消 P0-2（P0-3 已�
 Runbook ② Phase B 冒烟    ── TRL API 对齐消 P0-1（≤2h 止损）
 Runbook ③④ B 全长/C 六run ── 与免费端点 scan 预演并行（注意 P1-5 限速）
 Runbook ⑤ Phase D 复测    ── 补 P1-7 serve 脚本
-Runbook ⑥ 收尾回填        ── SNR on/off 接线（P1-4）→ tag v1.0
+Runbook ⑥ 收尾回填        ── SNR on/off 消融执行（P1-4 接线已于本地落地）→ tag v1.0
 ```
