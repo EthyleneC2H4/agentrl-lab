@@ -10,6 +10,8 @@
 from __future__ import annotations
 
 import os
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import httpx
@@ -23,6 +25,9 @@ _ENV_MODEL = "AGENTRL_LLM_MODEL"
 # 兼容常见命名作为 key 的回退
 _KEY_FALLBACKS = ("NVIDIA_API_KEY", "OPENAI_API_KEY")
 
+# 可重试状态码：限速 + 服务端瞬态错误；其余 4xx 属客户端问题，重试无意义
+_RETRYABLE_STATUS = frozenset({429})
+
 
 class ProviderError(RuntimeError):
     """provider 调用失败（网络/HTTP/响应格式），由上层决定重试或放弃。"""
@@ -30,12 +35,19 @@ class ProviderError(RuntimeError):
 
 @dataclass(frozen=True)
 class ProviderConfig:
-    """端点三元组。api_key 为 None 表示未配置（不可用）。"""
+    """端点三元组。api_key 为 None 表示未配置（不可用）。
+
+    重试参数（P1-5）：429/5xx/传输错误按指数退避自动重试，
+    base * 2^attempt，受 max_delay_s 截断；429 时尊重 Retry-After（同样截断）。
+    """
 
     base_url: str
     api_key: str | None
     model: str
     timeout_s: float = 60.0
+    max_retries: int = 2
+    backoff_base_s: float = 0.5
+    max_delay_s: float = 8.0
 
 
 def provider_from_env() -> ProviderConfig:
@@ -52,21 +64,40 @@ def provider_from_env() -> ProviderConfig:
 
 
 class ChatProvider:
-    """最小 chat/completions 客户端。transport 仅测试注入，生产恒为 None。"""
+    """最小 chat/completions 客户端。transport/sleep 仅测试注入，生产恒为默认。
+
+    重试语义（P1-5）：429 / 5xx / httpx 传输错误按指数退避重试
+    （delay = backoff_base_s * 2^attempt，max_delay_s 截断，429 尊重 Retry-After）；
+    其余 4xx 与响应格式异常不重试。
+    """
 
     def __init__(
         self,
         config: ProviderConfig | None = None,
         transport: httpx.BaseTransport | None = None,
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
         self.config = config or provider_from_env()
         self._transport = transport
-        self.calls = 0  # 冒烟/测试观测用
+        self._sleep = sleep or time.sleep
+        self.calls = 0  # HTTP 尝试次数（含重试），冒烟/测试观测用
 
     @property
     def available(self) -> bool:
         """key 已配置才可用；否则上层应降级 mock。"""
         return bool(self.config.api_key)
+
+    def _retry_delay(self, attempt: int, resp: httpx.Response | None) -> float:
+        """第 attempt 次重试前的等待秒数：指数退避 ∨ Retry-After，再截断。"""
+        delay = self.config.backoff_base_s * (2**attempt)
+        if resp is not None:
+            retry_after = resp.headers.get("Retry-After")
+            if retry_after:
+                try:
+                    delay = max(delay, float(retry_after))
+                except ValueError:
+                    pass  # HTTP-date 等非数字格式不支持，退回指数退避
+        return min(delay, self.config.max_delay_s)
 
     def complete(
         self,
@@ -75,7 +106,7 @@ class ChatProvider:
         max_tokens: int = 64,
         seed: int | None = None,
     ) -> str:
-        """一次 chat completion，返回首条回复文本；失败抛 ProviderError。"""
+        """一次 chat completion（含自动退避重试），返回首条回复文本；耗尽抛 ProviderError。"""
         if not self.available:
             raise ProviderError("未配置 API key：请设置 AGENTRL_LLM_API_KEY")
         payload: dict[str, object] = {
@@ -90,20 +121,39 @@ class ChatProvider:
             "Authorization": f"Bearer {self.config.api_key}",
             "Content-Type": "application/json",
         }
-        try:
-            with httpx.Client(
-                base_url=self.config.base_url,
-                timeout=self.config.timeout_s,
-                transport=self._transport,
-            ) as client:
-                resp = client.post("/chat/completions", json=payload, headers=headers)
-        except httpx.HTTPError as e:
-            raise ProviderError(f"请求失败: {e}") from e
-        self.calls += 1
-        if resp.status_code >= 400:
-            raise ProviderError(f"HTTP {resp.status_code}: {resp.text[:200]}")
-        try:
-            body = resp.json()
-            return str(body["choices"][0]["message"]["content"])
-        except (ValueError, KeyError, IndexError) as e:
-            raise ProviderError(f"响应格式异常: {e}") from e
+        max_attempts = self.config.max_retries + 1
+        for attempt in range(max_attempts):
+            last_attempt = attempt + 1 >= max_attempts
+            self.calls += 1
+            try:
+                with httpx.Client(
+                    base_url=self.config.base_url,
+                    timeout=self.config.timeout_s,
+                    transport=self._transport,
+                ) as client:
+                    resp = client.post(
+                        "/chat/completions", json=payload, headers=headers
+                    )
+            except httpx.HTTPError as e:
+                if last_attempt:
+                    raise ProviderError(
+                        f"请求失败(重试{self.config.max_retries}次后): {e}"
+                    ) from e
+                self._sleep(self._retry_delay(attempt, None))
+                continue
+            if resp.status_code in _RETRYABLE_STATUS or resp.status_code >= 500:
+                if last_attempt:
+                    raise ProviderError(
+                        f"HTTP {resp.status_code}: "
+                        f"{resp.text[:200]}（重试{self.config.max_retries}次后仍失败）"
+                    )
+                self._sleep(self._retry_delay(attempt, resp))
+                continue
+            if resp.status_code >= 400:
+                raise ProviderError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+            try:
+                body = resp.json()
+                return str(body["choices"][0]["message"]["content"])
+            except (ValueError, KeyError, IndexError) as e:
+                raise ProviderError(f"响应格式异常: {e}") from e
+        raise AssertionError("unreachable")

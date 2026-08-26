@@ -59,9 +59,105 @@ def test_complete_http_error_raises():
         return httpx.Response(429, text="rate limited")
 
     cfg = ProviderConfig(base_url="https://fake.local/v1", api_key="k", model="m")
-    p = ChatProvider(config=cfg, transport=httpx.MockTransport(handler))
+    p = ChatProvider(config=cfg, transport=httpx.MockTransport(handler), sleep=lambda s: None)
     with pytest.raises(ProviderError, match="429"):
         p.complete([{"role": "user", "content": "obs"}])
+    assert p.calls == 3  # 默认 max_retries=2 → 首次 + 2 次重试
+
+
+# ---- P1-5：429/5xx/传输错误指数退避重试 ----
+
+def _provider_with_sequence(
+    responses: list, sleeps: list[float] | None = None
+) -> ChatProvider:
+    """responses 依序返回；元素为 httpx.Response 或异常实例。sleeps 收集退避时长。"""
+    seq = iter(responses)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        item = next(seq)
+        if isinstance(item, Exception):
+            raise item
+        assert isinstance(item, httpx.Response)
+        return item
+
+    sleeper = sleeps.append if sleeps is not None else (lambda _s: None)
+    cfg = ProviderConfig(base_url="https://fake.local/v1", api_key="k", model="m")
+    return ChatProvider(
+        config=cfg,
+        transport=httpx.MockTransport(handler),
+        sleep=sleeper,
+    )
+
+
+def test_retry_on_429_then_succeeds():
+    ok = httpx.Response(200, json={"choices": [{"message": {"content": "ACTION: R"}}]})
+    p = _provider_with_sequence([httpx.Response(429, text="rl"), ok], sleeps := [])
+    out = p.complete([{"role": "user", "content": "obs"}])
+    assert out == "ACTION: R"
+    assert p.calls == 2
+    assert sleeps == [0.5]  # 首次退避 = base * 2^0
+
+
+def test_retry_exhausted_raises_with_attempt_count():
+    p = _provider_with_sequence(
+        [httpx.Response(503)] * 3, sleeps := []
+    )
+    with pytest.raises(ProviderError, match="503"):
+        p.complete([{"role": "user", "content": "obs"}])
+    assert p.calls == 3
+    assert sleeps == [0.5, 1.0]  # 指数退避序列
+
+
+def test_no_retry_on_client_error():
+    p = _provider_with_sequence([httpx.Response(401, text="bad key")], sleeps := [])
+    with pytest.raises(ProviderError, match="401"):
+        p.complete([{"role": "user", "content": "obs"}])
+    assert p.calls == 1  # 4xx 非 429 不重试
+    assert sleeps == []
+
+
+def test_retry_on_transport_error_then_succeeds():
+    ok = httpx.Response(200, json={"choices": [{"message": {"content": "hi"}}]})
+    p = _provider_with_sequence([httpx.ConnectError("boom"), ok])
+    assert p.complete([{"role": "user", "content": "obs"}]) == "hi"
+    assert p.calls == 2
+
+
+def test_retry_after_header_honored_and_capped():
+    ok = httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+    p = _provider_with_sequence([httpx.Response(429, headers={"Retry-After": "99"}), ok],
+                                sleeps := [])
+    p.complete([{"role": "user", "content": "obs"}])
+    assert sleeps == [8.0]  # Retry-After 99s 被 max_delay_s=8 截断
+
+
+def test_backoff_capped_by_max_delay():
+    cfg = ProviderConfig(base_url="https://fake.local/v1", api_key="k", model="m",
+                         backoff_base_s=10.0, max_delay_s=0.25)
+    ok = httpx.Response(200, json={"choices": [{"message": {"content": "x"}}]})
+    seq = iter([httpx.Response(429), httpx.Response(429), ok])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return next(seq)
+
+    sleeps: list[float] = []
+    p = ChatProvider(config=cfg, transport=httpx.MockTransport(handler), sleep=sleeps.append)
+    p.complete([{"role": "user", "content": "obs"}])
+    assert sleeps == [0.25, 0.25]
+
+
+def test_zero_retries_single_attempt():
+    cfg = ProviderConfig(base_url="https://fake.local/v1", api_key="k", model="m",
+                         max_retries=0)
+    seq = iter([httpx.Response(429)])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return next(seq)
+
+    p = ChatProvider(config=cfg, transport=httpx.MockTransport(handler), sleep=lambda s: None)
+    with pytest.raises(ProviderError, match="429"):
+        p.complete([{"role": "user", "content": "obs"}])
+    assert p.calls == 1
 
 
 def test_complete_bad_json_raises():
