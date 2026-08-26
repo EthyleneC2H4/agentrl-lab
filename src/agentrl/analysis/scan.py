@@ -37,11 +37,6 @@ from .metrics import aggregate_arms
 
 ENVS = ("sokoban", "countdown")
 
-_COUNTDOWN_LLM_INSTRUCTION = (
-    "你用 + - * // 把 NUMBERS 凑成 TARGET。每步输出一个动作，形如 `i op j`。"
-    "禁止输出 None、解释或思考过程。\n示例:\nACTION: 0 + 1"
-)
-
 PolicyFactory = Callable[[int], Policy]
 
 # 依赖锚点白名单的两个臂：预算低于锚点总量时会触发白名单例外超预算

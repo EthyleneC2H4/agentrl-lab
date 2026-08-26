@@ -175,3 +175,21 @@ def test_complete_without_key_raises_immediately():
     p = ChatProvider(config=cfg)
     with pytest.raises(ProviderError, match="key"):
         p.complete([{"role": "user", "content": "obs"}])
+
+
+def test_config_rejects_invalid_retry_params():
+    """非法重试参数构造期即报错（否则到 complete() 才以误导性异常暴露）。"""
+    good = {"base_url": "https://fake.local/v1", "api_key": "k", "model": "m"}
+    with pytest.raises(ValueError, match="max_retries"):
+        ProviderConfig(**good, max_retries=-1)
+    with pytest.raises(ValueError, match="backoff_base_s"):
+        ProviderConfig(**good, backoff_base_s=0.0)
+    with pytest.raises(ValueError, match="max_delay_s"):
+        ProviderConfig(**good, max_delay_s=-1.0)
+
+
+def test_config_allows_aggressive_but_valid_retry_params():
+    # 仅拦非法值；「截断恒生效」这类激进但合法的配置放行
+    cfg = ProviderConfig(base_url="https://x/v1", api_key="k", model="m",
+                         backoff_base_s=10.0, max_delay_s=0.25)
+    assert cfg.max_retries == 2

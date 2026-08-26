@@ -39,6 +39,16 @@ def test_variance_threshold_keeps_discriminative_groups():
     assert kept == [1]
 
 
+def test_snr_mode_respects_min_var():
+    """snr 模式下 min_var 必须透传生效（曾静默忽略、恒用硬编码默认）。"""
+    groups = [[1.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.5, 0.5, 0.5]]
+    # 整批 SNR≈0.125 过 0.1 门槛；组3 方差 0 恒滤；组1/2 方差 2/9 随 min_var 分化
+    loose, _ = group_keep_mask(groups, mode="snr", min_var=1e-4, min_snr=0.1)
+    strict, _ = group_keep_mask(groups, mode="snr", min_var=0.5, min_snr=0.1)
+    assert loose == [True, True, False]
+    assert strict == [False, False, False]
+
+
 def test_snr_orders_signal_over_noise():
     high = snr([[0.0] * 5, [1.0] * 5])          # 组间差异大、组内无噪声
     low = snr([[0.0, 1.0] * 5, [1.0, 0.0] * 5])  # 均值相同、组内噪声大

@@ -17,7 +17,10 @@ def _llm(replies: list[str], max_retries: int = 1) -> LLMPolicy:
         return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
 
     cfg = ProviderConfig(base_url="https://fake.local/v1", api_key="k", model="m")
-    chat = ChatProvider(config=cfg, transport=httpx.MockTransport(handler))
+    # provider 默认重试带真实退避睡眠，测试一律注入 no-op（否则整组多耗数秒）
+    chat = ChatProvider(
+        config=cfg, transport=httpx.MockTransport(handler), sleep=lambda _s: None
+    )
     return LLMPolicy(
         provider=chat,
         instruction="solve sokoban",
@@ -60,8 +63,11 @@ def test_llm_policy_survives_provider_error():
         return httpx.Response(500, text="boom")
 
     cfg = ProviderConfig(base_url="https://fake.local/v1", api_key="k", model="m")
+    sleeps: list[float] = []
     pol = LLMPolicy(
-        provider=ChatProvider(config=cfg, transport=httpx.MockTransport(handler)),
+        provider=ChatProvider(
+            config=cfg, transport=httpx.MockTransport(handler), sleep=sleeps.append
+        ),
         instruction="x",
         legal_actions=LEGAL,
         default_action="D",
@@ -69,6 +75,47 @@ def test_llm_policy_survives_provider_error():
     )
     assert pol("obs") == "D"
     assert pol.n_abandoned == 1
+    # 双层重试全链路钉住：策略层 3 次尝试 × provider 层 3 次 HTTP，
+    # 每轮退避 [0.5, 1.0]——且全程零真实睡眠
+    assert pol.provider.calls == 9
+    assert sleeps == [0.5, 1.0] * 3
+
+
+def test_llm_policy_last_abandoned_flag_tracks_fallback():
+    pol = _llm(["garbage", "still bad"], max_retries=1)
+    assert pol("obs") == "U"  # 兜底动作
+    assert pol.last_abandoned is True
+    ok = _llm(["ACTION: L"])
+    assert ok("obs") == "L"
+    assert ok.last_abandoned is False
+
+
+def test_worker_records_llm_abandoned_flags():
+    """兜底步逐步入轨迹 metadata：失败聚类据此把兜底与真实输出区分开。"""
+    from agentrl.rollout.policy import parse_countdown_action
+
+    replies = ["garbage!", "nope", "ACTION: 0 * 1"]
+    queue = list(replies)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        content = queue.pop(0) if queue else replies[-1]
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    cfg = ProviderConfig(base_url="https://fake.local/v1", api_key="k", model="m")
+    pol = LLMPolicy(
+        provider=ChatProvider(
+            config=cfg, transport=httpx.MockTransport(handler), sleep=lambda _s: None
+        ),
+        instruction="x",
+        legal_actions=[],  # 动态合法集：解析交给专用提取器
+        default_action="0 + 1",
+        parser=parse_countdown_action,
+        max_retries=1,
+    )
+    traj = collect_trajectory(Countdown([8, 4, 2], target=16), pol)
+    assert traj.metadata["llm_abandoned_flags"] == [True, False]
+    # 兜底动作在环境层面合法——正是旧分类把它误计为 wrong_math 的失真来源
+    assert traj.metadata["step_infos"][0]["legal"] is True
 
 
 def test_llm_policy_end_to_end_with_worker():

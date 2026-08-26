@@ -108,7 +108,9 @@ class LLMPolicy:
     """真实模型策略。非法/失败重试 max_retries 次，超限用 default_action 兜底。
 
     埋点：`n_abandoned`（重试耗尽次数）、`n_calls`（实际请求次数）、
-    `last_prompt` / `last_reply`（冒烟展示）。
+    `last_prompt` / `last_reply`（冒烟展示）、`last_abandoned`（最近一次调用
+    是否以兜底动作收场——worker 据此记录 llm_abandoned_flags，失败聚类
+    把兜底步与策略真实输出区分开）。
     parser 可插拔：默认 ACTION: 单 token 提取；Countdown 等多词动作
     传入 parse_countdown_action。
     """
@@ -136,6 +138,7 @@ class LLMPolicy:
         self.n_abandoned = 0
         self.last_prompt = ""
         self.last_reply = ""
+        self.last_abandoned = False
 
     def _messages(self, obs: str) -> list[dict[str, str]]:
         system = (
@@ -168,8 +171,10 @@ class LLMPolicy:
             self.last_reply = reply
             action = self._parser(reply)
             if action is not None:
+                self.last_abandoned = False
                 return action
         self.n_abandoned += 1
+        self.last_abandoned = True
         return self.default_action
 
 

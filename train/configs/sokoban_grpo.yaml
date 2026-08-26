@@ -24,7 +24,7 @@ lora_dropout: 0.05
 use_vllm: true
 
 # P1-4 SNR 组过滤（Phase E on/off 消融开关）：off | variance | snr
-snr_filter: off
+snr_filter: "off"
 snr_min_var: 0.0001
 snr_min_snr: 1.0
 

@@ -21,6 +21,27 @@ from env_adapter import format_action_reward
 
 from agentrl.training.filtering import group_keep_mask
 
+_VALID_MODES = ("off", "variance", "snr")
+
+
+def normalize_mode(mode: object) -> str:
+    """归一化 snr_filter 取值。
+
+    yaml 1.1 把裸 `off` 解析成布尔 False——直接 str() 成 "False" 会让训练在
+    首个 batch 才炸「未知 mode」；此处就地兜住，歧义值早失败。
+    """
+    if mode is False:
+        return "off"
+    if mode is True:
+        raise ValueError(
+            "snr_filter 是布尔 true：无法判断应为 variance 还是 snr，"
+            "请在 yaml 写成带引号的字符串（off/variance/snr）"
+        )
+    text = str(mode)
+    if text not in _VALID_MODES:
+        raise ValueError(f"未知 snr_filter mode: {text}（可选 {','.join(_VALID_MODES)}）")
+    return text
+
 
 def build_snr_reward_func(
     num_generations: int,
@@ -31,15 +52,18 @@ def build_snr_reward_func(
     """构造 TRL reward func：outcome+格式分合成单列，按组做 SNR/方差过滤。
 
     返回的函数符合 TRL 文档签名约定（prompts, completions, environments=..., **kw）：
-    - mode="off"      ：纯合成直通，行为与旧双列求和逐字节等价（消融对照臂）；
+    - mode="off"      ：组全保留直通，不产生 None（消融对照臂；与旧双列求和的
+                        逐值等价已由单测断言，端到端一致性列入上卡必验④）；
     - mode="variance" ：组内方差 < min_var 的死组整组返回 None（剔出 loss/baseline）；
-    - mode="snr"      ：整批 SNR < min_snr 时全弃，否则同 variance 规则。
+    - mode="snr"      ：整批 SNR < min_snr 时全弃，否则同 variance 规则
+                        （min_var 同样生效）。
 
     埋点：函数属性 `last_stats` 记录最近一步的 n_groups/n_kept/batch_snr，
     供训练循环日志或 Phase E 稳定性诊断读取。
     """
     if num_generations < 1:
         raise ValueError(f"num_generations 必须 >=1（当前 {num_generations}）")
+    mode = normalize_mode(mode)
 
     def snr_reward_func(
         prompts, completions, environments=None, **kwargs
@@ -56,9 +80,8 @@ def build_snr_reward_func(
             )
         fmt = format_action_reward(completions)
         scores = [env._outcome_reward() + f for env, f in zip(environments, fmt)]
-        snr_reward_func.last_stats = {"n_groups": 0, "n_kept": len(scores), "batch_snr": 0.0}
-        if mode == "off" or not scores:
-            return scores
+        # 三模式统一走分组路径：off 组全保留 → 输出与直通逐值相等，
+        # last_stats 语义三模式同构（n_groups/n_kept 均以「组」为单位）
         groups = _group_scores(scores, num_generations)
         keep, stats = group_keep_mask(groups, mode=mode, min_var=min_var, min_snr=min_snr)
         snr_reward_func.last_stats = stats

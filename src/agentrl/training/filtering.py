@@ -31,13 +31,17 @@ def snr(group_rewards: list[list[float]]) -> float:
 
 
 def filter_by_snr(
-    group_rewards: list[list[float]], min_snr: float = 1.0
+    group_rewards: list[list[float]], min_snr: float = 1.0, min_var: float = 1e-4
 ) -> tuple[list[int], float]:
-    """返回 (保留组的下标, 整批 SNR)；整批 SNR 低于阈值时全部丢弃。"""
+    """返回 (保留组的下标, 整批 SNR)；整批 SNR 低于阈值时全部丢弃。
+
+    过门槛的批次再按组内方差 >= min_var 过滤（与 variance 模式同一口径，
+    min_var 必须透传，否则调用方的阈值配置会被静默忽略）。
+    """
     overall = snr(group_rewards)
     if overall < min_snr:
         return [], overall
-    kept = variance_threshold_filter(group_rewards)
+    kept = variance_threshold_filter(group_rewards, min_var=min_var)
     return kept, overall
 
 
@@ -51,7 +55,7 @@ def group_keep_mask(
 
     - off     ：全保留（消融对照臂）；
     - variance：组内方差 < min_var 的零区分度组丢弃；
-    - snr     ：整批 SNR < min_snr 时全弃，否则同 variance 规则。
+    - snr     ：整批 SNR < min_snr 时全弃，否则同 variance 规则（min_var 同样生效）。
                 单组批次 SNR 恒为 0 → snr 模式下必被丢弃（文档化行为，
                 训练配置应保证每步 ≥2 组，或改用 variance 模式）。
     """
@@ -63,7 +67,7 @@ def group_keep_mask(
     if mode == "off":
         return [True] * n_groups, _stats(n_groups, snr(group_rewards))
     if mode == "snr":
-        kept, overall = filter_by_snr(group_rewards, min_snr=min_snr)
+        kept, overall = filter_by_snr(group_rewards, min_snr=min_snr, min_var=min_var)
     elif mode == "variance":
         kept = variance_threshold_filter(group_rewards, min_var=min_var)
         overall = snr(group_rewards)

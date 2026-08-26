@@ -36,7 +36,8 @@ def test_off_mode_returns_plain_sum_no_none():
 
 def test_off_mode_matches_legacy_dual_column_sum():
     """mode=off 与旧「env 列 + 格式列」求和逐值等价（对照臂不漂移）。"""
-    func = build_snr_reward_func(num_generations=8, mode="off")
+    # 统一路径后 off 也走分组（批必须被 G 整除——TRL 配置约束），故 G=2
+    func = build_snr_reward_func(num_generations=2, mode="off")
     outcomes = [1.0, 0.0, 0.5, 0.0]
     completions = ["ACTION: U", "garbage", "", "ACTION: L"]
     out = _call(func, outcomes, completions)
@@ -97,6 +98,38 @@ def test_invalid_num_generations_rejected_at_build():
         build_snr_reward_func(num_generations=0)
 
 
+def test_yaml_bare_off_boolean_trap_normalized():
+    """yaml 1.1 把裸 `off` 解析成 False：曾致训练期「未知 mode: False」。"""
+    func = build_snr_reward_func(num_generations=2, mode=False)  # type: ignore[arg-type]
+    assert _call(func, [1.0, 0.0]) == [2.0, 1.0]  # 归一化为 off 直通
+    with pytest.raises(ValueError, match="无法判断"):
+        build_snr_reward_func(num_generations=2, mode=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="未知 snr_filter mode"):
+        build_snr_reward_func(num_generations=2, mode="bogus")
+
+
 def test_empty_batch_returns_empty():
     func = build_snr_reward_func(num_generations=2, mode="snr")
     assert _call(func, []) == []
+
+
+def test_off_mode_stats_coherent_in_groups():
+    """off 模式埋点与过滤模式同构（n_groups/n_kept 均以组为单位）。
+
+    曾写出 n_groups=0 / n_kept=行数 的自相矛盾值——keep-rate 据此计算会除零。
+    """
+    func = build_snr_reward_func(num_generations=2, mode="off")
+    _call(func, [1.0, 1.0, 0.0, 0.5])
+    assert func.last_stats["n_groups"] == 2
+    assert func.last_stats["n_kept"] == 2
+    assert func.last_stats["batch_snr"] > 0.0
+
+
+def test_min_var_passthrough_non_default():
+    """min_var 贯通链：非默认值必须真实生效（曾被硬编码 0.2 顶替）。"""
+    # 两组方差均 0.25：min_var=0.3 时全滤（若硬编码 0.2 则组2 会被保留）
+    func_strict = build_snr_reward_func(num_generations=2, mode="variance", min_var=0.3)
+    assert _call(func_strict, [1.0, 0.0, 1.0, 0.0]) == [None] * 4
+    # 反向：极小阈值时同样方差的组全保留
+    func_loose = build_snr_reward_func(num_generations=2, mode="variance", min_var=1e-9)
+    assert _call(func_loose, [1.0, 0.0, 1.0, 0.0]) == [2.0, 1.0, 2.0, 1.0]

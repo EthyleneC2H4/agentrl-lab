@@ -54,9 +54,12 @@ def aggregate_arms(trajs_by_arm: dict[str, list[Trajectory]]) -> dict[str, dict[
 def classify_countdown_failure(traj: Trajectory) -> str:
     """Countdown 单条失败轨迹的错误模式聚类（Phase C notebook 用）。
 
-    - no_attempt   ：一条合法动作都没发出（格式错/未理解规则）
-    - format_error ：存在动作但全部非法（解析/格式问题）
-    - wrong_math   ：有合法运算但没凑出目标（搜索错/算错）
+    - no_attempt   ：一条合法动作都没发出（格式错/未理解规则）。LLM 轨迹中
+                    重试耗尽后的兜底动作不算合法尝试（llm_abandoned_flags 标记，
+                    worker 逐步记录）——否则全弃轨迹会被误计为 wrong_math；
+    - format_error ：存在动作但全部非法（解析/格式问题；仅旧无 info 轨迹的
+                    启发式分支可达，LLM 兜底场景归入 no_attempt）；
+    - wrong_math   ：有真实合法运算但没凑出目标（搜索错/算错）。
     """
     if solved(traj):
         return "solved"
@@ -67,6 +70,12 @@ def classify_countdown_failure(traj: Trajectory) -> str:
     if not traj.actions():
         return "no_attempt"
     if legal_flags is not None:
+        abandoned = traj.metadata.get("llm_abandoned_flags")
+        if isinstance(abandoned, list) and len(abandoned) == len(legal_flags):
+            genuine = [
+                legal and not ab for legal, ab in zip(legal_flags, abandoned)
+            ]
+            return "no_attempt" if not any(genuine) else "wrong_math"
         return "no_attempt" if not any(legal_flags) else "wrong_math"
     # 无逐步 info 时用启发式：动作形如 "i op j" 且算子合法视为尝试过
     looked_legal = [

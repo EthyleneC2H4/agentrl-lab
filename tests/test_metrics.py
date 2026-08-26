@@ -74,3 +74,29 @@ def test_failure_breakdown_counts_all_categories():
     trajs = [_traj([1.0]), _traj([0.0], actions=["oops"], infos=[{"legal": False}])]
     breakdown = failure_breakdown(trajs)
     assert breakdown["solved"] == 1 and breakdown["no_attempt"] == 1
+
+
+def test_llm_fallback_steps_not_counted_as_attempts():
+    # 全弃 LLM 轨迹：每步都是兜底动作（环境判 legal=True），
+    # 旧逻辑误计 wrong_math——兜底不是策略真实输出
+    t = _traj([0.0, 0.0], infos=[{"legal": True}, {"legal": True}])
+    t.metadata["llm_abandoned_flags"] = [True, True]
+    assert classify_countdown_failure(t) == "no_attempt"
+
+
+def test_mixed_genuine_and_fallback_is_wrong_math():
+    t = _traj([0.0, 0.0], infos=[{"legal": True}, {"legal": True}])
+    t.metadata["llm_abandoned_flags"] = [False, True]  # 第一步是真实合法尝试
+    assert classify_countdown_failure(t) == "wrong_math"
+
+
+def test_legacy_traj_without_flags_uses_legal_flags_only():
+    t = _traj([0.0], infos=[{"legal": True}])
+    assert classify_countdown_failure(t) == "wrong_math"
+
+
+def test_flag_length_mismatch_falls_back_to_legal_flags():
+    # 键长与步数不一致（拼接/损坏轨迹）→ 忽略 flags，不崩溃不误判
+    t = _traj([0.0], infos=[{"legal": False}])
+    t.metadata["llm_abandoned_flags"] = []
+    assert classify_countdown_failure(t) == "no_attempt"

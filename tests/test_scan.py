@@ -118,3 +118,30 @@ def test_scan_preflight_skipped_without_anchor_arms(tmp_path: Path):
                       policy_kind="scripted", out_dir=tmp_path / "scan")
     assert report["budget_gate"]["ok"] is True
     assert report["anchor_floor_probe"] is None
+
+
+def test_llm_instruction_constants_pinned():
+    """P1-5 指令调优成果钉死：这些短语是合规率实验的胜出成分，漂移即回归。
+
+    背景（ROADMAP P1-5）：默认指令下免费模型合规率 ~25%，加入「禁止输出
+    None/解释/思考过程」+ 示例行后升至 ~67%；两处常量内容不得静默漂移。
+    """
+    from agentrl.analysis.scan import (
+        COUNTDOWN_LLM_INSTRUCTION,
+        SOKOBAN_LLM_INSTRUCTION,
+    )
+
+    for phrase in ("禁止输出 None", "解释或思考过程", "示例:\nACTION:"):
+        assert phrase in SOKOBAN_LLM_INSTRUCTION, phrase
+        assert phrase in COUNTDOWN_LLM_INSTRUCTION, phrase
+    assert "U/D/L/R" in SOKOBAN_LLM_INSTRUCTION
+    assert "+ - * //" in COUNTDOWN_LLM_INSTRUCTION
+    assert "TARGET" in COUNTDOWN_LLM_INSTRUCTION
+
+
+def test_cli_shares_scan_instruction_constants():
+    """单一事实源：cli 两处指令必须与 scan 常量为同一对象。"""
+    from agentrl import cli
+    from agentrl.analysis import scan
+
+    assert cli.SOKOBAN_LLM_INSTRUCTION is scan.SOKOBAN_LLM_INSTRUCTION

@@ -39,6 +39,8 @@ class ProviderConfig:
 
     重试参数（P1-5）：429/5xx/传输错误按指数退避自动重试，
     base * 2^attempt，受 max_delay_s 截断；429 时尊重 Retry-After（同样截断）。
+    非法值（负重试数/非正退避）在构造期即报错——否则要到 complete() 内部
+    才以误导性异常暴露。
     """
 
     base_url: str
@@ -48,6 +50,15 @@ class ProviderConfig:
     max_retries: int = 2
     backoff_base_s: float = 0.5
     max_delay_s: float = 8.0
+
+    def __post_init__(self) -> None:
+        if self.max_retries < 0:
+            raise ValueError(f"max_retries 必须 >=0（当前 {self.max_retries}）")
+        if self.backoff_base_s <= 0:
+            raise ValueError(f"backoff_base_s 必须 >0（当前 {self.backoff_base_s}）")
+        if self.max_delay_s <= 0:
+            # 允许 0 < max_delay < base 的激进配置；负值会让 time.sleep 抛原生 ValueError
+            raise ValueError(f"max_delay_s 必须 >0（当前 {self.max_delay_s}）")
 
 
 def provider_from_env() -> ProviderConfig:

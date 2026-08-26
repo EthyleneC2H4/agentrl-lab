@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from snr_reward import build_snr_reward_func  # noqa: E402  纯逻辑，无重依赖
+from snr_reward import build_snr_reward_func, normalize_mode  # noqa: E402  纯逻辑，无重依赖
 
 SOKOBAN_ACTIONS = ["U", "D", "L", "R"]
 
@@ -50,6 +50,21 @@ def write_metrics_csv(log_history: list[dict], path: str | Path) -> None:
         writer = csv.DictWriter(f, fieldnames=list(keys))
         writer.writeheader()
         writer.writerows(rows)
+
+
+def reward_func_from_config(config: dict):
+    """yaml snr_filter 三键 → 单列合成 reward func（P1-4；纯逻辑、离线可测）。
+
+    独立成函数是为了让「yaml 开关 → trainer reward_funcs」这条链在无 torch
+    环境下也有测试锚定——build_trainer 需 GPU 依赖，无法离线实例化。
+    """
+    return build_snr_reward_func(
+        num_generations=int(config["num_generations"]),
+        # yaml 1.1 把裸 off 解析成布尔 False → normalize_mode 归一化，构造期早失败
+        mode=normalize_mode(config.get("snr_filter", "off")),
+        min_var=float(config.get("snr_min_var", 1e-4)),
+        min_snr=float(config.get("snr_min_snr", 1.0)),
+    )
 
 
 def build_trainer(config: dict, smoke: bool):
@@ -112,13 +127,7 @@ def build_trainer(config: dict, smoke: bool):
     tokenizer = AutoTokenizer.from_pretrained(config["model_name"])
     del tokenizer, torch  # 仅验证环境可用性；trainer 自行加载模型
     # P1-4：单列合成 reward func（outcome+格式分），snr_filter != off 时按组过滤死组。
-    # mode=off 与旧双列求和逐值等价；过滤语义与埋点见 train/snr_reward.py。
-    reward_func = build_snr_reward_func(
-        num_generations=int(config["num_generations"]),
-        mode=str(config.get("snr_filter", "off")),
-        min_var=float(config.get("snr_min_var", 1e-4)),
-        min_snr=float(config.get("snr_min_snr", 1.0)),
-    )
+    reward_func = reward_func_from_config(config)
     return GRPOTrainer(
         model=config["model_name"],
         args=training_args,

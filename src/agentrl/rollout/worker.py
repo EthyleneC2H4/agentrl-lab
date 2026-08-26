@@ -19,6 +19,9 @@ def collect_trajectory(env: Env, policy, seed: int | None = None) -> Trajectory:
 
     逐步 env info 快照存入 metadata["step_infos"]，供失败模式聚类等
     离线分析使用（旧轨迹文件无此键，分析侧有回退启发式）。
+    策略若暴露 last_abandoned（LLMPolicy 兜底埋点），逐步记入
+    metadata["llm_abandoned_flags"]——兜底动作非策略真实输出，
+    失败聚类须把它们与真实尝试区分开。
     """
     obs = env.reset(seed=seed)
     traj = Trajectory(env_name=getattr(env, "name", type(env).__name__), seed=seed)
@@ -28,6 +31,9 @@ def collect_trajectory(env: Env, policy, seed: int | None = None) -> Trajectory:
         action = policy(obs)
         result = env.step(action)
         tokens = len(obs.split())
+        abandoned = getattr(policy, "last_abandoned", None)
+        if abandoned is not None:
+            traj.metadata.setdefault("llm_abandoned_flags", []).append(bool(abandoned))
         traj.transitions.append(
             Transition(
                 obs=obs, action=action, reward=result.reward, done=result.done, tokens=tokens

@@ -40,7 +40,8 @@ Phase E 的「SNR 过滤 on/off 消融」需要的训练侧接线，经 TRL v1.1
   自动包装产生第二列，也避开公开方法被注册为模型可调用工具；
 - 过滤决策复用库本体纯逻辑 `agentrl.training.filtering.group_keep_mask`
   （off/variance/snr 三模式），yaml 开关 `snr_filter`，`off` 时与旧双列求和逐值等价
-  （消融对照臂零漂移）；埋点 `last_stats`（n_groups/n_kept/batch_snr）供诊断。
+  （消融对照臂零漂移——代码级逐值断言已测，端到端一致性列入上卡必验④）；
+  埋点 `last_stats`（n_groups/n_kept/batch_snr）供诊断。
 
 **否决的备选**：
 - TrainerCallback 改 batch/loss —— HF 回调无张量干预通道（只能读 log），不可行；
@@ -51,7 +52,9 @@ Phase E 的「SNR 过滤 on/off 消融」需要的训练侧接线，经 TRL v1.1
 
 **上卡冒烟必验项**（并入 P0-1 冒烟清单）：① 整组 None 后日志出现 unscorable 警告
 且 `frac_reward_zero_std` 曲线正常；② 死组的 loss 贡献为 0（beta 保持默认 0，
-避免 KL 泄漏拉向 ref 策略）；③ 若 None 语义与调研不符 → 启用子类化兜底方案。
+避免 KL 泄漏拉向 ref 策略）；③ 若 None 语义与调研不符 → 启用子类化兜底方案；
+④ `mode=off` 的 reward 数值与旧双列求和端到端一致（抽一组日志人工核对，
+代码级等价已有单测但真实 TEL 管线未经上卡验证）。
 另注意：TRL 已有实验性 `GRPOWithReplayBufferTrainer`（死组换历史好组）与规划中的
 async dynamic sampling，v1.0 不引入（不自造边界外的载体），记录备查。
 
