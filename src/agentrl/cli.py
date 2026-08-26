@@ -9,6 +9,7 @@ from rich.console import Console
 from rich.table import Table
 
 from .analysis.diagnostics import stability_report
+from .analysis.scan import SOKOBAN_LLM_INSTRUCTION
 from .envs.compact_env import MODES, ObservationCompressionWrapper, compress_text
 from .envs.countdown import Countdown
 from .envs.sokoban_mini import SokobanMini
@@ -65,7 +66,7 @@ def _build_llm_policy(seed: int) -> LLMPolicy | None:
         return None
     return LLMPolicy(
         provider=provider,
-        instruction="You are solving a 6x6 Sokoban puzzle. Output exactly one move per turn.",
+        instruction=SOKOBAN_LLM_INSTRUCTION,
         legal_actions=["U", "D", "L", "R"],
         default_action="R",
         max_retries=1,
@@ -275,7 +276,7 @@ def smoke_llm(
     console.rule(f"[bold]LLM 冒烟 rollout（model={provider.config.model}）[/bold]")
     pol = LLMPolicy(
         provider=provider,
-        instruction="You are solving a 6x6 Sokoban puzzle. Output exactly one move per turn.",
+        instruction=SOKOBAN_LLM_INSTRUCTION,
         legal_actions=["U", "D", "L", "R"],
         default_action="R",
         max_retries=1,

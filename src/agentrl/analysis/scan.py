@@ -38,8 +38,8 @@ from .metrics import aggregate_arms
 ENVS = ("sokoban", "countdown")
 
 _COUNTDOWN_LLM_INSTRUCTION = (
-    "Combine numbers with + - * // to reach the TARGET. "
-    "Each turn output one action like `i op j`."
+    "你用 + - * // 把 NUMBERS 凑成 TARGET。每步输出一个动作，形如 `i op j`。"
+    "禁止输出 None、解释或思考过程。\n示例:\nACTION: 0 + 1"
 )
 
 PolicyFactory = Callable[[int], Policy]
@@ -79,11 +79,22 @@ def _make_env(env_name: str):
     raise ValueError(f"未知环境 {env_name!r}，可选 {ENVS}")
 
 
+SOKOBAN_LLM_INSTRUCTION = (
+    "你控制 6x6 网格上的仓库机器人，把箱子($)推到目标(*)。每次沿 U/D/L/R 方向调用 move。"
+    "禁止输出 None、解释或思考过程。\n示例:\nACTION: D"
+)
+
+COUNTDOWN_LLM_INSTRUCTION = (
+    "你用 + - * // 把 NUMBERS 凑成 TARGET。每步输出一个动作，形如 `i op j`。"
+    "禁止输出 None、解释或思考过程。\n示例:\nACTION: 0 + 1"
+)
+
+
 def _make_llm_policy(env_name: str, provider, seed: int) -> Policy:
     if env_name == "sokoban":
         return LLMPolicy(
             provider=provider,
-            instruction="You are solving a 6x6 Sokoban puzzle.",
+            instruction=SOKOBAN_LLM_INSTRUCTION,
             legal_actions=["U", "D", "L", "R"],
             default_action="R",
             seed=seed,
@@ -92,7 +103,7 @@ def _make_llm_policy(env_name: str, provider, seed: int) -> Policy:
         )
     return LLMPolicy(
         provider=provider,
-        instruction=_COUNTDOWN_LLM_INSTRUCTION,
+        instruction=COUNTDOWN_LLM_INSTRUCTION,
         legal_actions=[],  # 动作空间随状态变化，解析交给专用多词提取器
         default_action="0 + 1",
         seed=seed,
