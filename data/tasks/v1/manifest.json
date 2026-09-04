@@ -1,0 +1,21 @@
+{
+  "counts_per_difficulty": {
+    "test": 100,
+    "train": 1000,
+    "validation": 100
+  },
+  "files": {
+    "countdown": {
+      "path": "countdown.jsonl",
+      "sha256": "096b371b8fa78f064f572fe8520903b409cf9f855c7e6e029570c8987be487bb",
+      "tasks": 3600
+    },
+    "sokoban": {
+      "path": "sokoban.jsonl",
+      "sha256": "f2620e399426615cb3a852f0dad4a97547cd2f0c2e07472beeb4ff60e67f7397",
+      "tasks": 3600
+    }
+  },
+  "generator_seed": 20260905,
+  "schema_version": 1
+}

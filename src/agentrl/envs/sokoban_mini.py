@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from .base import StepResult
 
 ACTIONS: dict[str, tuple[int, int]] = {
@@ -24,14 +26,14 @@ ACTIONS: dict[str, tuple[int, int]] = {
 }
 MAX_STEPS = 50
 
-_LAYOUT = [
+_LAYOUT = (
     "######",
     "#    #",
     "#@   #",
     "#  $ #",
     "#   *#",
     "######",
-]
+)
 
 BOILERPLATE = (
     "You are controlling a warehouse robot. Valid actions: U, D, L, R. "
@@ -43,8 +45,13 @@ BOILERPLATE = (
 class SokobanMini:
     """单箱推箱子。outcome 奖励：箱子入目标 +1，其余步 0；步数超限截断。"""
 
-    def __init__(self, verbose_obs: bool = False) -> None:
+    def __init__(
+        self, verbose_obs: bool = False, layout: Sequence[str] | None = None
+    ) -> None:
         self.verbose_obs = verbose_obs
+        self.layout = tuple(layout) if layout is not None else _LAYOUT
+        if not self.layout or len({len(row) for row in self.layout}) != 1:
+            raise ValueError("Sokoban layout 必须是非空等宽网格")
         self._walls: set[tuple[int, int]] = set()
         self._player = (0, 0)
         self._box = (0, 0)
@@ -54,17 +61,25 @@ class SokobanMini:
         self._parse()
 
     def _parse(self) -> None:
-        for y, row in enumerate(_LAYOUT):
+        players = boxes = targets = 0
+        for y, row in enumerate(self.layout):
             for x, ch in enumerate(row):
                 pos = (y, x)
                 if ch == "#":
                     self._walls.add(pos)
                 elif ch == "@":
                     self._player = pos
+                    players += 1
                 elif ch == "$":
                     self._box = pos
+                    boxes += 1
                 elif ch == "*":
                     self._target = pos
+                    targets += 1
+                elif ch != " ":
+                    raise ValueError(f"Sokoban layout 含未知字符 {ch!r}")
+        if (players, boxes, targets) != (1, 1, 1):
+            raise ValueError("Sokoban layout 必须恰含一个 @、$、*")
         self._initial = (self._player, self._box)
 
     def reset(self, seed: int | None = None) -> str:
@@ -105,9 +120,9 @@ class SokobanMini:
 
     def _render(self, last_action: str | None = None, moved_box: bool = False) -> str:
         rows = []
-        for y in range(len(_LAYOUT)):
+        for y in range(len(self.layout)):
             row = []
-            for x in range(len(_LAYOUT[y])):
+            for x in range(len(self.layout[y])):
                 pos = (y, x)
                 if pos == self._player:
                     row.append("@")
