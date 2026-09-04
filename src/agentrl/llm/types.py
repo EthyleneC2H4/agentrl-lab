@@ -41,13 +41,14 @@ class ToolSpec(BaseModel):
     name: str
     description: str
     parameters: dict[str, Any]
+    returns: dict[str, Any] | None = None
 
     def as_openai_tool(self) -> dict[str, object]:
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": self.parameters,
-            },
+        function: dict[str, object] = {
+            "name": self.name,
+            "description": self.description,
+            "parameters": self.parameters,
         }
+        if self.returns is not None:
+            function["return"] = self.returns
+        return {"type": "function", "function": function}

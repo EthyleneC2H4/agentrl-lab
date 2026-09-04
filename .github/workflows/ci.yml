@@ -1,0 +1,49 @@
+name: offline-ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+      - run: uv sync --locked --python ${{ matrix.python-version }}
+      - run: uv run pytest -q
+      - run: uv run ruff check .
+      - run: uv run agentrl demo
+      - run: uv run agentrl scan --env sokoban --policy scripted --episodes 1 --seeds 0
+      - run: uv run agentrl scan --env countdown --policy random --episodes 1 --seeds 0
+      - run: uv build
+      - run: uv run python scripts/verify_task_manifests.py
+      - run: git diff --exit-code -- data/tasks/v1/verification.json
+      - run: uv run python train/grpo_l1a.py --config train/configs/sokoban_grpo.yaml --validate-only
+      - run: uv run python train/grpo_l1a.py --config train/configs/countdown_grpo.yaml --validate-only
+      - run: >-
+          uv run python train/evaluate_checkpoint.py
+          --config train/configs/eval_sokoban_v1.yaml
+          --validate-only
+      - run: >-
+          uv run python train/evaluate_checkpoint.py
+          --config train/configs/eval_countdown_v1.yaml
+          --validate-only
+      - run: >-
+          uv run python train/run_v1_matrix.py
+          --stage all
+          --snr-reward-mode outcome_plus_verified_progress
+          --out-root /tmp/agentrl-v1-matrix
+          --dry-run

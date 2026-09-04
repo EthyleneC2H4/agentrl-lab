@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Literal
 
 from agentrl.llm.types import ToolSpec
 
 from .base import Env
-from .countdown import OPS, Countdown
-from .sokoban_mini import SokobanMini
+from .countdown import OPS, Countdown, _apply
+from .sokoban_mini import ACTIONS, SokobanMini
 from .tasks import solve_countdown
 
 SOKOBAN_INSTRUCTION = (
@@ -23,10 +24,17 @@ SOKOBAN_TOOLS = (
         parameters={
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["U", "D", "L", "R"]}
+                "action": {
+                    "type": "string",
+                    "enum": ["U", "D", "L", "R"],
+                    "description": 'Direction to move, one of "U", "D", "L", "R".',
+                }
             },
             "required": ["action"],
-            "additionalProperties": False,
+        },
+        returns={
+            "type": "string",
+            "description": "The new grid observation after the move.",
         },
     ),
 )
@@ -43,12 +51,19 @@ COUNTDOWN_TOOLS = (
         parameters={
             "type": "object",
             "properties": {
-                "i": {"type": "integer", "minimum": 0},
-                "op": {"type": "string", "enum": list(OPS)},
-                "j": {"type": "integer", "minimum": 0},
+                "i": {"type": "integer", "description": "Index of the first number."},
+                "op": {
+                    "type": "string",
+                    "enum": list(OPS),
+                    "description": 'One of "+", "-", "*", "//".',
+                },
+                "j": {"type": "integer", "description": "Index of the second number."},
             },
             "required": ["i", "op", "j"],
-            "additionalProperties": False,
+        },
+        returns={
+            "type": "string",
+            "description": "The observation listing remaining numbers and the step count.",
         },
     ),
 )
@@ -89,7 +104,7 @@ class SokobanToolEnvironment:
     def _oracle_state(self) -> str:
         return self.env.state_observation()  # type: ignore[attr-defined]
 
-    def move(self, action: str) -> str:
+    def move(self, action: Literal["U", "D", "L", "R"]) -> str:
         """
         Move the robot one cell in the given direction.
 
@@ -115,8 +130,8 @@ class SokobanToolEnvironment:
         if name != "move" or set(arguments) != {"action"}:
             raise ValueError(f"invalid tool call: {name}")
         action = arguments["action"]
-        if not isinstance(action, str):
-            raise ValueError("move.action 必须是字符串")
+        if not isinstance(action, str) or action not in ACTIONS:
+            raise ValueError(f"move.action 必须是 {tuple(ACTIONS)} 之一")
         return self.move(action)
 
 
@@ -182,7 +197,7 @@ class CountdownToolEnvironment:
             return self._last_reward
         return self._last_reward + self.progress_weight * self._max_verified_progress
 
-    def combine(self, i: int, op: str, j: int) -> str:
+    def combine(self, i: int, op: Literal["+", "-", "*", "//"], j: int) -> str:
         """
         Combine two remaining numbers with an arithmetic operation.
 
@@ -220,4 +235,9 @@ class CountdownToolEnvironment:
             raise ValueError("combine.op 非法")
         if isinstance(j, bool) or not isinstance(j, int):
             raise ValueError("combine.j 必须是整数")
+        numbers = self.env.numbers
+        if i == j or not (0 <= i < len(numbers) and 0 <= j < len(numbers)):
+            raise ValueError("combine 索引越界或重复")
+        if _apply(numbers[i], op, numbers[j]) is None:
+            raise ValueError("combine 运算在当前整数除法规则下非法")
         return self.combine(i, op, j)

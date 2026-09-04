@@ -301,7 +301,11 @@ def smoke_llm(
         f"结束: steps={steps} solved={solved} total_reward={1.0 if solved else 0.0} "
         f"请求={provider.calls} 放弃={pol.n_abandoned}"
     )
-    if steps == 0:
+    if steps == 0 or pol.n_abandoned > 0:
+        console.print(
+            "[red]检测到失败后的默认动作，"
+            "本次 smoke 不得标记为 LLM 数据。[/red]"
+        )
         raise typer.Exit(code=1)
 
 

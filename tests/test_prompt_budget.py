@@ -30,6 +30,12 @@ class _CharTokenizer:
         return "".join(chr(token - 1) for token in ids if token)
 
 
+class _BatchEncodingTokenizer(_CharTokenizer):
+    def apply_chat_template(self, conversation, tools=None, **kwargs):
+        ids = super().apply_chat_template(conversation, tools=tools, **kwargs)
+        return {"input_ids": ids, "attention_mask": [1] * len(ids)}
+
+
 def test_prompt_budgeter_left_pads_with_attention_mask_not_visible_text():
     messages = [{"role": "user", "content": "GRID\nPOS player=(1,1)"}]
     snapshot = [dict(message) for message in messages]
@@ -47,6 +53,13 @@ def test_prompt_budget_counts_tool_schema_as_part_of_input():
     messages = [{"role": "user", "content": "GRID"}]
     tool = [{"type": "function", "function": {"name": "move", "parameters": {}}}]
     assert budgeter.count(messages, tool) > budgeter.count(messages, [])
+
+
+def test_prompt_budget_accepts_transformers_batch_encoding_shape():
+    messages = [{"role": "user", "content": "GRID"}]
+    packed = PromptBudgeter(_BatchEncodingTokenizer(), budget_tokens=128).pack(messages, [])
+    assert len(packed.input_ids) == 128
+    assert packed.semantic_tokens == sum(packed.attention_mask)
 
 
 def test_prompt_budget_rejects_semantic_overflow():
@@ -124,3 +137,50 @@ def test_oracle_uses_environment_truth_instead_of_line_prefix_heuristics():
     )
     assert prepared.messages[-1]["content"] == truth
     assert "untrusted prose" not in str(prepared.messages)
+
+
+@pytest.mark.parametrize("mode", ["structured", "naive_truncate", "head_only", "oracle"])
+def test_bounded_arms_collapse_long_tool_history_without_mutating_source(mode: str):
+    tokenizer = _CharTokenizer()
+    messages: list[dict[str, object]] = [
+        {"role": "system", "content": "solve"},
+        {"role": "user", "content": "GRID\n######\n# @$.#\n######"},
+    ]
+    for turn in range(32):
+        call_id = f"call-{turn}"
+        messages.extend(
+            [
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {
+                                "name": "move",
+                                "arguments": json.dumps({"action": "U"}),
+                            },
+                        }
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "name": "move",
+                    "content": "GRID\n######\n# @$.#\n######\nSTEP 32",
+                },
+            ]
+        )
+    snapshot = json.loads(json.dumps(messages))
+    prepared = TokenizerPromptCompressor(tokenizer, budget_tokens=512).prepare(
+        messages,
+        [{"type": "function", "function": {"name": "move", "parameters": {}}}],
+        mode,
+        oracle_state="GRID\n######\n# @$.#\n######\nSTEP 32",
+    )
+    assert prepared.tensor_tokens == 512
+    assert len(prepared.messages) == 2
+    if mode != "oracle":
+        assert "move:U" in str(prepared.messages)
+    assert messages == snapshot

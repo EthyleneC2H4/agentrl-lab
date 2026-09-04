@@ -1,6 +1,11 @@
 import json
+import sys
+from types import SimpleNamespace
+
+import pytest
 
 from agentrl.llm.local import GenerationUsage, LocalHFBackend, parse_tool_call_text
+from agentrl.llm.provider import ProviderError
 from agentrl.llm.types import AssistantMessage, ToolCall
 
 
@@ -104,6 +109,7 @@ def test_local_backend_is_cpu_testable_without_torch_and_records_exact_usage():
     assert len(model.calls[0]["input_ids"][0]) == 512
     assert backend.model_revision == "model-rev"
     assert backend.tokenizer_revision == "tokenizer-rev"
+    assert len(backend.tokenizer_hash) == 64
 
 
 def test_local_backend_off_arm_does_not_pad_or_truncate():
@@ -121,3 +127,89 @@ def test_local_backend_off_arm_does_not_pad_or_truncate():
     assert backend.last_usage.prompt_tokens > 64
     assert backend.last_usage.tensor_tokens == backend.last_usage.prompt_tokens
     assert all(model.calls[0]["attention_mask"][0])
+
+
+def test_local_generation_runtime_failure_is_retryable_infrastructure_error():
+    class BrokenModel:
+        device = "cpu"
+
+        def generate(self, **kwargs):
+            del kwargs
+            raise RuntimeError("CUDA transient")
+
+    backend = LocalHFBackend(
+        model=BrokenModel(),
+        tokenizer=_CharTokenizer(),
+        arm="off",
+        tensor_factory=lambda ids, mask: ([ids], [mask]),
+    )
+    with pytest.raises(ProviderError, match="本地模型生成失败"):
+        backend.complete_message([{"role": "user", "content": "state"}])
+
+
+def test_from_checkpoint_loads_lora_adapter_against_pinned_base_revision(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "adapter_config.json").write_text("{}", encoding="utf-8")
+    tokenizer = _CharTokenizer()
+    calls: dict[str, object] = {}
+
+    class FakeAutoTokenizer:
+        @staticmethod
+        def from_pretrained(checkpoint, revision=None):
+            calls["tokenizer"] = (checkpoint, revision)
+            return tokenizer
+
+    class FakeAutoModel:
+        @staticmethod
+        def from_pretrained(checkpoint, **kwargs):
+            calls["base"] = (checkpoint, kwargs)
+            return SimpleNamespace(name="base")
+
+    class FakePeftConfig:
+        base_model_name_or_path = "Qwen/Qwen2.5-0.5B-Instruct"
+
+        @classmethod
+        def from_pretrained(cls, checkpoint):
+            calls["peft_config"] = checkpoint
+            return cls()
+
+    class AdaptedModel:
+        def eval(self):
+            calls["eval"] = True
+
+    class FakePeftModel:
+        @staticmethod
+        def from_pretrained(base, checkpoint):
+            calls["adapter"] = (base.name, checkpoint)
+            return AdaptedModel()
+
+    monkeypatch.setitem(
+        sys.modules,
+        "transformers",
+        SimpleNamespace(
+            AutoModelForCausalLM=FakeAutoModel,
+            AutoTokenizer=FakeAutoTokenizer,
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "peft",
+        SimpleNamespace(PeftConfig=FakePeftConfig, PeftModel=FakePeftModel),
+    )
+
+    backend = LocalHFBackend.from_checkpoint(
+        str(tmp_path),
+        arm="structured",
+        model_revision="pinned-revision",
+        tokenizer_revision="pinned-revision",
+    )
+
+    assert backend.model_revision == "pinned-revision"
+    assert calls["tokenizer"] == (str(tmp_path), None)
+    assert calls["base"] == (
+        "Qwen/Qwen2.5-0.5B-Instruct",
+        {"revision": "pinned-revision", "torch_dtype": "auto", "device_map": "auto"},
+    )
+    assert calls["adapter"] == ("base", str(tmp_path))
+    assert calls["eval"] is True

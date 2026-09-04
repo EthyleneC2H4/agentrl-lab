@@ -177,6 +177,11 @@ def run_scan(
                 )
                 pol = _make_policy(env_name, policy_kind, unit_seed, llm_factory)
                 traj = collect_trajectory(wrapper, pol, seed=unit_seed)
+                if policy_kind == "llm" and int(getattr(pol, "n_abandoned", 0)) > 0:
+                    raise ValueError(
+                        "LLM provider/解析失败曾触发默认动作；"
+                        "本次 scan 失效且不得标记为 LLM 数据"
+                    )
                 traj.metadata.update(
                     {"arm": arm, "budget_tokens": budget_tokens, "policy": policy_kind}
                 )

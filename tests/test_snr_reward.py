@@ -88,15 +88,21 @@ def test_last_stats_recorded():
     assert func.last_stats == {
         "n_groups": 0,
         "n_kept": 0,
+        "n_dropped": 0,
         "batch_snr": 0.0,
         "zero_variance_groups": 0,
         "advantage_std": 0.0,
+        "zero_advantage_fraction": 0.0,
+        "structured_call_fraction": 0.0,
     }
     _call(func, [1.0, 1.0, 1.0, 0.0])
     assert func.last_stats["n_groups"] == 2
     assert func.last_stats["n_kept"] == 1
+    assert func.last_stats["n_dropped"] == 1
     assert func.last_stats["zero_variance_groups"] == 1
     assert func.last_stats["advantage_std"] > 0.0
+    assert func.last_stats["zero_advantage_fraction"] == 0.5
+    assert func.last_stats["structured_call_fraction"] == 0.0
 
 
 def test_invalid_num_generations_rejected_at_build():
@@ -154,7 +160,28 @@ def test_reward_func_emits_filter_metrics_through_trl_hook():
     assert {name for name, _ in logged} == {
         "snr/n_groups",
         "snr/n_kept",
+        "snr/n_dropped",
         "snr/batch_snr",
         "snr/zero_variance_groups",
         "snr/advantage_std",
+        "snr/zero_advantage_fraction",
+        "snr/structured_call_fraction",
     }
+
+
+def test_structured_tool_call_fraction_is_diagnostic_only():
+    func = build_snr_reward_func(num_generations=2, mode="off")
+    completions = [
+        [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {"function": {"name": "move", "arguments": {"action": "R"}}}
+                ],
+            }
+        ],
+        "ACTION: R",
+    ]
+    out = _call(func, [1.0, 1.0], completions=completions)
+    assert out == [1.0, 1.0]
+    assert func.last_stats["structured_call_fraction"] == 0.5

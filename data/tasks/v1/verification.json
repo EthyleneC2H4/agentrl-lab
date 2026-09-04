@@ -1,0 +1,84 @@
+{
+  "checksum_matches": {
+    "countdown": true,
+    "sokoban": true
+  },
+  "count_matches": {
+    "countdown": true,
+    "sokoban": true
+  },
+  "counts": {
+    "easy": {
+      "test": 200,
+      "train": 2000,
+      "validation": 200
+    },
+    "hard": {
+      "test": 200,
+      "train": 2000,
+      "validation": 200
+    },
+    "medium": {
+      "test": 200,
+      "train": 2000,
+      "validation": 200
+    }
+  },
+  "counts_by_env": {
+    "countdown": {
+      "easy": {
+        "test": 100,
+        "train": 1000,
+        "validation": 100
+      },
+      "hard": {
+        "test": 100,
+        "train": 1000,
+        "validation": 100
+      },
+      "medium": {
+        "test": 100,
+        "train": 1000,
+        "validation": 100
+      }
+    },
+    "sokoban": {
+      "easy": {
+        "test": 100,
+        "train": 1000,
+        "validation": 100
+      },
+      "hard": {
+        "test": 100,
+        "train": 1000,
+        "validation": 100
+      },
+      "medium": {
+        "test": 100,
+        "train": 1000,
+        "validation": 100
+      }
+    }
+  },
+  "depth_mismatches": 0,
+  "optimal_depth_histogram": {
+    "10": 433,
+    "11": 182,
+    "12": 188,
+    "13": 383,
+    "14": 322,
+    "15": 242,
+    "16": 253,
+    "3": 1200,
+    "4": 1200,
+    "5": 1200,
+    "6": 551,
+    "7": 376,
+    "8": 273,
+    "9": 397
+  },
+  "schema_version": 1,
+  "solver_failures": 0,
+  "split_overlap": 0,
+  "verified_tasks": 7200
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# P1-7：LoRA checkpoint → vLLM OpenAI-compatible 端点一键 serve（Phase D 复测路径）。
+# 探索性工具：LoRA checkpoint → vLLM OpenAI-compatible 端点（不产生正式 v1.0 数据）。
 #
 # 用法：
 #   bash scripts/serve_checkpoint.sh <checkpoint_dir> [--base-model M] [--port N] [--merge]
@@ -12,7 +12,7 @@
 #
 # 起服务后另开终端：
 #   uv run agentrl smoke-llm            # 验证端点连通
-#   uv run agentrl scan --policy llm    # Phase D 训练后复测
+#   uv run agentrl scan --policy llm    # 仅探索性文本协议 smoke
 #
 # 注意：本脚本需 GPU 环境（vllm 已装）；CPU 侧仅执行参数与产物校验。
 set -euo pipefail
@@ -98,8 +98,10 @@ fi
 echo "[2/2] 启动 vLLM serve：model=$SERVE_MODEL port=$PORT"
 echo "---- 另开终端执行以下命令接入扫描 ----"
 echo "export AGENTRL_LLM_BASE_URL=http://127.0.0.1:$PORT/v1"
+echo "export AGENTRL_LLM_API_KEY=local-only"
 echo "export AGENTRL_LLM_MODEL=$MODEL_HINT"
 echo "uv run agentrl smoke-llm && uv run agentrl scan --policy llm"
+echo "正式评测请直接运行 train/evaluate_checkpoint.py（共享结构化 AgentLoop，不经过 vLLM）。"
 echo "--------------------------------------"
 
 # ${arr[@]+…} 惯用法：bash<4.4 下 set -u 会把空数组展开判为 unbound variable

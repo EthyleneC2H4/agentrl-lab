@@ -37,6 +37,7 @@ class Trajectory(BaseModel):
     messages: list[dict[str, object]] = Field(default_factory=list)
     model_revision: str | None = None
     tokenizer_revision: str | None = None
+    tokenizer_hash: str | None = None
     config_hash: str | None = None
     git_sha: str | None = None
     infrastructure_error: str | None = None

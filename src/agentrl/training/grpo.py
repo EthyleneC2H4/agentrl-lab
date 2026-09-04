@@ -2,7 +2,7 @@
 
 ⚠️ 诚实边界：本模块只实现 GRPO 的**核心数学逻辑**（组内优势归一化、
 零梯度组识别、KL 惩罚占位），不做真实权重更新。真实训练路径为
-TRL GRPOTrainer + LoRA + vLLM colocate，见 README Roadmap。
+TRL GRPOTrainer + LoRA（v1.0 固定 use_vllm=false），见 README Roadmap。
 """
 
 from __future__ import annotations

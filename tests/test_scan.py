@@ -75,6 +75,27 @@ def test_scan_invalid_inputs_raise(tmp_path: Path):
         run_scan("sokoban", ["structured"], 48, 1, [0], policy_kind="mystery")
 
 
+def test_llm_scan_rejects_any_default_action_fallback(tmp_path: Path):
+    class FallbackPolicy:
+        n_abandoned = 1
+
+        def __call__(self, obs):
+            del obs
+            return "R"
+
+    with pytest.raises(ValueError, match="默认动作"):
+        run_scan(
+            "sokoban",
+            ["structured"],
+            48,
+            1,
+            [0],
+            policy_kind="llm",
+            out_dir=tmp_path,
+            llm_factory=lambda _seed: FallbackPolicy(),
+        )
+
+
 def test_scan_preflight_rejects_nonpositive_budget(tmp_path: Path):
     """budget<1 时 _fit_budget 产出全空观测、gate 被空洞满足——必须在参数校验即拦截。"""
     with pytest.raises(ValueError, match="budget"):

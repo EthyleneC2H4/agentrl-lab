@@ -1,9 +1,8 @@
-"""三种 reward 粒度：outcome EM / turn-level / mixed。
+"""旧文本策略的离线诊断 reward；正式训练只用环境 outcome/verified progress。
 
 - outcome：只在轨迹终局判一次对错（稀疏）。
-- turn-level：每步给过程奖励（此处以「该步动作是否处于参考解前缀」为
-  可验证的过程信号；真实 L2 场景替换为检索命中/中间断言）。
-- mixed：outcome + λ·turn 均值。
+`turn_level_rewards` 与 `mixed_reward` 只为历史 smoke 分析兼容保留，不可作为
+`reward_mode`；训练配置传入 turn/mixed 会直接给出迁移错误。
 """
 
 from __future__ import annotations

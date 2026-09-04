@@ -77,6 +77,7 @@ class AgentLoop:
         trajectory = Trajectory(env_name=self.environment.name, seed=seed)
         trajectory.model_revision = getattr(self.backend, "model_revision", None)
         trajectory.tokenizer_revision = getattr(self.backend, "tokenizer_revision", None)
+        trajectory.tokenizer_hash = getattr(self.backend, "tokenizer_hash", None)
         trajectory.metadata["tensor_prompt_tokens"] = []
         trajectory.metadata["prompt_tokens"] = []
         trajectory.metadata["completion_tokens"] = []

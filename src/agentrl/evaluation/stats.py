@@ -116,7 +116,12 @@ def paired_arm_analysis(
             bootstrap.append(fmean(sampled))
         extreme = 0
         for _ in range(n_resamples):
-            permuted = [value * rng.choice((-1, 1)) for value in differences]
+            permuted = [
+                value * sign
+                for values in by_seed.values()
+                for sign in [rng.choice((-1, 1))]
+                for value in values
+            ]
             if abs(fmean(permuted)) >= abs(delta):
                 extreme += 1
         p_value = (extreme + 1) / (n_resamples + 1)

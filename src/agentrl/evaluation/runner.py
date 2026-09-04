@@ -5,7 +5,6 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
-import platform
 import subprocess
 from collections import Counter, defaultdict
 from collections.abc import Callable
@@ -22,6 +21,7 @@ from agentrl.envs.tool_env import CountdownToolEnvironment, SokobanToolEnvironme
 from agentrl.llm.local import LocalHFBackend
 from agentrl.rollout.agent_loop import AgentLoop, AgentLoopError, StructuredBackend
 from agentrl.rollout.schema import Trajectory
+from agentrl.runtime import runtime_snapshot
 
 
 class EvaluationRunInvalid(RuntimeError):
@@ -37,6 +37,7 @@ class EvaluationConfig:
     task_manifest: Path
     output_dir: Path
     train_seed: int
+    condition: str = "unspecified"
     arms: tuple[str, ...] = SCAN_ARMS
     split: str = "test"
     budget_tokens: int = 512
@@ -44,12 +45,12 @@ class EvaluationConfig:
     infrastructure_retries: int = 1
     require_complete_test_set: bool = True
 
-    def validate(self) -> None:
+    def validate(self, *, require_checkpoint: bool = True) -> None:
         if self.env not in {"sokoban", "countdown"}:
             raise ValueError("env 必须是 sokoban 或 countdown")
-        if self.split != "test":
-            raise ValueError("正式评测只允许 test split")
-        if not self.checkpoint.is_dir():
+        if self.split not in {"validation", "test"}:
+            raise ValueError("评测 split 只允许 validation 或 test")
+        if require_checkpoint and not self.checkpoint.is_dir():
             raise ValueError(f"本地 checkpoint 不存在: {self.checkpoint}")
         if not self.task_manifest.is_file():
             raise ValueError(f"task manifest 不存在: {self.task_manifest}")
@@ -64,6 +65,10 @@ class EvaluationConfig:
             raise ValueError("budget_tokens/max_tool_iterations 必须 >=1")
         if self.infrastructure_retries != 1:
             raise ValueError("v1.0 正式评测固定基础设施重试一次")
+        if self.require_complete_test_set and self.condition == "unspecified":
+            raise ValueError("正式评测必须提供 condition")
+        if self.require_complete_test_set and self.split == "test" and self.arms != SCAN_ARMS:
+            raise ValueError(f"正式评测必须包含固定五臂且顺序为 {SCAN_ARMS}")
         if self.output_dir.exists() and any(self.output_dir.iterdir()):
             raise ValueError(f"输出目录不可覆盖: {self.output_dir}")
 
@@ -145,6 +150,7 @@ class EvaluationRunner:
         config_payload = self.config.as_json()
         config_hash = _canonical_hash(config_payload)
         git_sha = _git_sha()
+        lock_path = Path(__file__).parents[3] / "uv.lock"
         manifest: dict[str, object] = {
             "schema_version": 1,
             "status": "running",
@@ -153,7 +159,10 @@ class EvaluationRunner:
             "config_hash": config_hash,
             "git_sha": git_sha,
             "task_manifest_sha256": _file_sha256(self.config.task_manifest),
-            "runtime": {"python": platform.python_version(), "platform": platform.platform()},
+            "dependency_lock_sha256": (
+                _file_sha256(lock_path) if lock_path.is_file() else None
+            ),
+            "runtime": runtime_snapshot(include_accelerator=True),
             "arm_orders": [],
             "records": 0,
         }
@@ -188,7 +197,9 @@ class EvaluationRunner:
                     trajectory.metadata.update(
                         {"arm": arm, "optimal_depth": task.optimal_depth, "task_index": task_index}
                     )
-                    record = _trajectory_record(trajectory, arm, self.config.train_seed)
+                    record = _trajectory_record(
+                        trajectory, arm, self.config.train_seed, self.config.condition
+                    )
                     if arm in BOUNDED_ARMS and (
                         record["tensor_tokens_min"] != self.config.budget_tokens
                         or record["tensor_tokens_max"] != self.config.budget_tokens
@@ -203,16 +214,35 @@ class EvaluationRunner:
                         stream.write(trajectory.model_dump_json() + "\n")
                     manifest["records"] = len(records)
                     _write_json_atomic(self.config.output_dir / "run_manifest.json", manifest)
-        except EvaluationRunInvalid as error:
-            manifest.update({"status": "invalid", "finished_at": _now(), "error": str(error)})
+        except Exception as error:
+            invalid = (
+                error
+                if isinstance(error, EvaluationRunInvalid)
+                else EvaluationRunInvalid(f"评测运行时错误: {error}")
+            )
+            manifest.update(
+                {"status": "invalid", "finished_at": _now(), "error": str(invalid)}
+            )
             _write_json_atomic(self.config.output_dir / "run_manifest.json", manifest)
-            raise
+            if invalid is error:
+                raise
+            raise invalid from error
 
         _add_cost_comparisons(records)
         aggregate = _aggregate(records, trajectories)
         _write_records_csv(self.config.output_dir / "records.csv", records)
         _write_json_atomic(self.config.output_dir / "aggregate.json", aggregate)
-        manifest.update({"status": "complete", "finished_at": _now(), "records": len(records)})
+        tokenizer_hashes = sorted(
+            {trajectory.tokenizer_hash for trajectory in trajectories if trajectory.tokenizer_hash}
+        )
+        manifest.update(
+            {
+                "status": "complete",
+                "finished_at": _now(),
+                "records": len(records),
+                "tokenizer_hashes": tokenizer_hashes,
+            }
+        )
         _write_json_atomic(self.config.output_dir / "run_manifest.json", manifest)
         return EvaluationResult(manifest=manifest, records=records)
 
@@ -229,7 +259,7 @@ def _rotated_arms(arms: tuple[str, ...], offset: int) -> tuple[str, ...]:
 
 
 def _trajectory_record(
-    trajectory: Trajectory, arm: str, train_seed: int
+    trajectory: Trajectory, arm: str, train_seed: int, condition: str
 ) -> dict[str, object]:
     tensor_tokens = trajectory.metadata.get("tensor_prompt_tokens", [])
     tensor_values = (
@@ -253,6 +283,7 @@ def _trajectory_record(
         "difficulty": trajectory.difficulty,
         "split": trajectory.split,
         "train_seed": train_seed,
+        "condition": condition,
         "arm": arm,
         "success": bool(trajectory.metadata.get("solved", False)),
         "steps": len(trajectory.transitions),

@@ -1,0 +1,14 @@
+env: sokoban
+checkpoint: runs/v1/train/sokoban_outcome_s0/final-checkpoint
+model_revision: c89bee90d9f811437d9735454613c35b4a3c4dc8
+tokenizer_revision: c89bee90d9f811437d9735454613c35b4a3c4dc8
+task_manifest: data/tasks/v1/sokoban.jsonl
+output_dir: runs/v1/eval/sokoban_outcome_snr_off_s0
+train_seed: 0
+condition: sokoban_outcome_snr_off
+arms: ["off", structured, naive_truncate, head_only, oracle]
+split: test
+budget_tokens: 512
+max_tool_iterations: 32
+infrastructure_retries: 1
+require_complete_test_set: true

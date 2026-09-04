@@ -1,40 +1,104 @@
-# AgentRL-Lab 稳定性报告（v1.0 骨架）
+# AgentRL-Lab v1.0 experiment report
 
-> 动机-方法-数字-局限四段式；占位数字待 GPU 产出后由 `scripts/plot_curves.py`
-> 与 `agentrl scan` 报告回填。**陌生人 15 分钟应能读懂并复现主表。**
+Status: **GPU_PENDING — this is a protocol-complete template, not a results report.**
 
-## 1. 动机
+The `v1.0` tag must not be created while any `GPU_PENDING` marker remains. Every number inserted
+here must be traceable to an explicitly listed complete run manifest and raw artifact.
 
-多轮工具调用 Agentic RL 在稀疏 outcome 奖励下有两个已知痛点：
-(a) 组内全对/全错导致 GRPO 优势同质化（零梯度组）；
-(b) 长 horizon 工具输出的观测冗余挤占上下文，朴素截断又丢失关键状态。
-本实验室用确定性 toy 环境把这两个问题拆成可测量的消融。
+## Research questions
 
-## 2. 方法
+1. Does structured state compression improve task success over same-budget naive/head truncation?
+2. Does solver-verified progress improve Countdown training over sparse outcome reward?
+3. Does SNR group filtering improve optimization stability under a fixed four-group batch?
 
-- L1a Sokoban-mini（6 步参考解）/ L1b Countdown（自采样可解任务）；
-- GRPO 组相对优势纯 Python 参考实现 + TRL `GRPOTrainer` 上卡路径
-  （`environment_factory` 适配层，LoRA r=16, bf16, vLLM colocate 可选）;
-- ★ 观测压缩五臂同预算扫描：structured / naive_truncate / head_only / oracle
-  受 ε=0 同预算门约束，off 作成本上界参照；
-- 稳定性诊断：策略熵、Echo Trap、组方差序列、SNR 自适应过滤；
-- SNR 组过滤训练侧接线：outcome+格式分合成单列 reward func，死组整组返回 None
-  （TRL unscorable 语义 = 剔出 baseline 且 advantage 置零）；`snr_filter`
-  off/variance/snr 三模式，off 与双列求和逐值等价（详见 `train/README`）。
+No positive direction is required for release. Zero and negative effects are valid outcomes.
 
-## 3. 数字（待回填）
+## Protocol
 
-| 实验 | 指标 | 数值 | 产物 |
-|---|---|---|---|
-| Phase B: L1a GRPO ×2 seeds | 最终成功率 / 奖励曲线 | TBD | runs/sokoban_grpo_s*/metrics.csv |
-| Phase C: reward 三配置 ×2 seeds | 成功率 / 样本效率对比表 | TBD | runs/phase_c/ + notebooks/failure_cases.ipynb |
-| Phase D: 五臂扫描 ×2 seeds | 主表（成功率/token 效率/锚点存活率） | TBD | runs/scan/*/report.json |
-| SNR 过滤 on/off | 训练稳定性对照 | TBD | docs/ |
+- Model: `Qwen/Qwen2.5-0.5B-Instruct`, revision
+  `c89bee90d9f811437d9735454613c35b4a3c4dc8`; exact tokenizer hash is recorded per run.
+- Training: TRL 1.10.0 GRPO, LoRA r=16, learning rate 1e-4, 1,500 optimizer steps,
+  `generation_batch_size=32`, `num_generations=8`, `use_vllm=false`, seeds 0/1/2. Total
+  multi-turn completion budgets are 4,096 tokens for Sokoban and 1,024 for Countdown.
+- Tasks: versioned `data/tasks/v1` manifests. Each environment/difficulty contains 1,000 train,
+  100 validation, and 100 held-out test tasks. Exact solvers verify all optimal depths and split
+  isolation in `verification.json`.
+- Reward: `outcome`, or `outcome_plus_verified_progress` with progress capped at 0.2.
+- Evaluation: local checkpoint, greedy structured tool calling, complete raw history in each
+  trajectory, one infrastructure retry, and deterministic paired arm rotation.
+- Budget: bounded arms normalize raw tool envelopes to an action ledger plus latest state, then
+  count the resulting full chat template and tools. They use a strict 512-token tensor; semantic
+  non-padding tokens are reported separately. `off` is a cost reference and `oracle` an upper
+  bound.
+- Statistics: success rate with 95% hierarchical bootstrap CI. Structured-minus-naive and
+  structured-minus-head paired differences use Holm family-wise correction.
 
-## 4. 局限
+TRL agent-environment behavior follows the official
+[`GRPOTrainer` documentation](https://huggingface.co/docs/trl/v1.10.0/en/grpo_trainer).
 
-- toy 环境外部效度有限：结论以「机制存在性」而非「SOTA」为目标；
-- turn-level 过程奖励在 Countdown 中以合法动作比例为代理，非通用 PRM；
-- 免费端点模型与本地 0.5B 存在能力差，五臂预演数据与训练后复测需分别报告；
-- 免费端点池可用性波动大（2026-08-26 实测冒烟可用、扫描中途整池宕机），
-  预演数字必须附探活时间与放弃率（n_abandoned/n_calls）注记方有效。
+## Training integrity gates
+
+| Gate | Evidence | Result |
+|---|---|---|
+| 20-step smoke completed | smoke run manifest | GPU_PENDING |
+| Four groups per filtering batch | incremental metrics JSONL | GPU_PENDING |
+| Non-zero reward variance and advantage | incremental metrics CSV | GPU_PENDING |
+| Finite loss | metrics CSV | GPU_PENDING |
+| Checkpoint save and manifest-bound resume | run manifest | GPU_PENDING |
+| All formal conditions have seeds 0/1/2 | release summary | GPU_PENDING |
+
+## Results
+
+### Training curves
+
+GPU_PENDING. Insert `docs/grpo-curves.png` generated from explicit training manifests with
+`scripts/plot_curves.py`.
+
+### Success rate
+
+| Condition | Environment | Difficulty | Arm | Success rate | 95% CI |
+|---|---|---|---|---:|---:|
+| GPU_PENDING | GPU_PENDING | GPU_PENDING | GPU_PENDING | GPU_PENDING | GPU_PENDING |
+
+### Paired structured-compression effects
+
+| Condition | Environment | Difficulty | Comparison | Delta | 95% CI | Holm p |
+|---|---|---|---|---:|---:|---:|
+| GPU_PENDING | GPU_PENDING | GPU_PENDING | structured − naive | GPU_PENDING | GPU_PENDING | GPU_PENDING |
+| GPU_PENDING | GPU_PENDING | GPU_PENDING | structured − head | GPU_PENDING | GPU_PENDING | GPU_PENDING |
+
+### Cost and stability
+
+| Condition/arm | Steps | Semantic prompt tokens | Compression | State-fact survival | Zero advantage | Echo Trap |
+|---|---:|---:|---:|---:|---:|---:|
+| GPU_PENDING | GPU_PENDING | GPU_PENDING | GPU_PENDING | GPU_PENDING | GPU_PENDING | GPU_PENDING |
+
+`oracle` must be labeled “upper bound only”; `off` must be labeled “unbounded cost reference only”.
+
+## Failures and exclusions
+
+GPU_PENDING. List every invalid/interrupted/failed run manifest, error, retry outcome, and whether
+it was rerun. Never silently exclude a completed seed or replace a test result after looking at it.
+
+## Limitations
+
+- The environments are deterministic toys; results establish mechanism behavior, not broad
+  external validity or state-of-the-art performance.
+- Qwen2.5-0.5B may have limited tool-call competence; format failures remain model failures.
+- Solver-verified progress is environment-specific and is not a general process reward model.
+- SNR filtering relies on TRL unscorable-row behavior; the 20-step GPU smoke must verify the
+  end-to-end loss contribution before formal runs.
+- The `oracle` arm uses state truth unavailable to a deployable agent and is only an upper bound.
+
+## Reproducibility manifest index
+
+GPU_PENDING. Add exact training manifests, evaluation manifests, corpus checksums, aggregate
+summary, raw JSONL/CSV, plots, dependency lock hash, git SHA, GPU/CUDA/PyTorch versions, and all
+failed-run manifests.
+
+## AI-use disclosure
+
+AI coding assistants were used for repository audit, implementation, tests, and documentation.
+Experiment execution, raw metrics, statistical aggregation, and all numerical claims must remain
+machine-verifiable from committed or released artifacts. No AI-generated numerical value may be
+reported without its source manifest and raw data.

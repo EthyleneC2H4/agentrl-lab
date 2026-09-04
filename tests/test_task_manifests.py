@@ -16,6 +16,7 @@ from agentrl.envs.tasks import (
     save_task_manifest,
     solve_countdown,
     solve_sokoban,
+    verify_tasks,
     write_task_corpus,
 )
 
@@ -107,6 +108,17 @@ def test_sokoban_custom_layout_preserves_environment_protocol():
     assert result is not None and result.info["solved"] is True
 
 
+def test_formal_sokoban_task_requires_a_6_by_6_layout():
+    with pytest.raises(ValueError, match="6x6"):
+        __import__("agentrl.envs.tasks", fromlist=["SokobanTask"]).SokobanTask(
+            task_id="bad-grid",
+            layout=("#####", "#@$*#", "#####"),
+            difficulty="easy",
+            optimal_depth=6,
+            split="test",
+        )
+
+
 def test_write_task_corpus_records_checksums_and_counts(tmp_path: Path):
     summary = write_task_corpus(
         tmp_path / "v1", {"train": 2, "validation": 1, "test": 1}, seed=9
@@ -121,6 +133,21 @@ def test_write_task_corpus_records_checksums_and_counts(tmp_path: Path):
         assert summary["files"][env]["tasks"] == 12
     saved = json.loads((tmp_path / "v1" / "manifest.json").read_text(encoding="utf-8"))
     assert saved == summary
+    verification = json.loads(
+        (tmp_path / "v1" / "verification.json").read_text(encoding="utf-8")
+    )
+    assert verification["solver_failures"] == 0
+    assert verification["depth_mismatches"] == 0
+    assert verification["verified_tasks"] == 24
+
+
+def test_verify_tasks_recomputes_solver_depth_and_split_counts():
+    tasks = generate_countdown_tasks({"train": 1, "validation": 1, "test": 1}, seed=4)
+    report = verify_tasks(tasks)
+    assert report["verified_tasks"] == 9
+    assert report["solver_failures"] == 0
+    assert report["depth_mismatches"] == 0
+    assert report["counts"]["easy"] == {"test": 1, "train": 1, "validation": 1}
 
 
 def test_generate_manifest_script_runs_offline(tmp_path: Path):
@@ -148,3 +175,21 @@ def test_generate_manifest_script_runs_offline(tmp_path: Path):
     assert result.returncode == 0, result.stderr
     assert "18 tasks" in result.stdout
     assert (tmp_path / "corpus/manifest.json").exists()
+
+    verify = subprocess.run(
+        [
+            sys.executable,
+            str(root / "scripts/verify_task_manifests.py"),
+            "--dir",
+            str(tmp_path / "corpus"),
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert verify.returncode == 0, verify.stderr
+    report = json.loads(
+        (tmp_path / "corpus/verification.json").read_text(encoding="utf-8")
+    )
+    assert report["count_matches"] == {"countdown": True, "sokoban": True}

@@ -1,7 +1,9 @@
 import pytest
 from typer.testing import CliRunner
 
+import agentrl.cli as cli_module
 from agentrl.cli import app
+from agentrl.llm.provider import ProviderError
 
 runner = CliRunner()
 
@@ -30,6 +32,25 @@ def test_smoke_llm_without_key_exits_1():
     result = runner.invoke(app, ["smoke-llm"])
     assert result.exit_code == 1
     assert "AGENTRL_LLM_API_KEY" in result.output
+
+
+def test_smoke_llm_all_failures_exit_nonzero_instead_of_labeling_fallback_data(
+    monkeypatch,
+):
+    class BrokenProvider:
+        available = True
+        calls = 0
+        config = type("Config", (), {"model": "broken"})()
+
+        def complete(self, *args, **kwargs):
+            del args, kwargs
+            self.calls += 1
+            raise ProviderError("offline")
+
+    monkeypatch.setattr(cli_module, "ChatProvider", BrokenProvider)
+    result = runner.invoke(app, ["smoke-llm", "--max-steps", "1"])
+    assert result.exit_code == 1
+    assert "失败后的默认动作" in result.output
 
 
 def test_help_still_lists_commands():

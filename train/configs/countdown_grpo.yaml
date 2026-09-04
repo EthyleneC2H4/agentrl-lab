@@ -1,5 +1,7 @@
 # L1b Countdown GRPO 训练配置（Phase C reward 消融基座）
 model_name: Qwen/Qwen2.5-0.5B-Instruct
+model_revision: c89bee90d9f811437d9735454613c35b4a3c4dc8
+tokenizer_revision: c89bee90d9f811437d9735454613c35b4a3c4dc8
 output_dir: runs/countdown_grpo_s0
 env: countdown                 # sokoban | countdown
 task_manifest: data/tasks/v1/countdown.jsonl
@@ -15,9 +17,8 @@ max_steps: 1500
 per_device_train_batch_size: 8
 num_generations: 8
 generation_batch_size: 32
-max_completion_length: 32
+max_completion_length: 1024    # 多轮总预算；depth=5 参考轨迹最长 425 tokens
 max_tool_calling_iterations: 6
-max_model_length: 2048
 temperature: 1.0
 logging_steps: 5
 

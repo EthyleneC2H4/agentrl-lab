@@ -56,6 +56,10 @@ def test_agent_loop_keeps_full_tool_history_and_solves():
     assert len(backend.message_snapshots[1]) == 4  # system,user,assistant tool-call,tool result
     assert backend.message_snapshots[1][-1]["role"] == "tool"
     assert backend.tool_snapshots[0][0]["function"]["name"] == "move"
+    assert backend.tool_snapshots[0][0]["function"]["parameters"]["properties"]["action"][
+        "enum"
+    ] == ["U", "D", "L", "R"]
+    assert backend.tool_snapshots[0][0]["function"]["return"]["type"] == "string"
     assert len(result.trajectory.messages) == 2 + 2 * len(SOLUTION)
     assert result.trajectory.messages[-2]["tool_calls"][0]["function"]["name"] == "move"
     assert result.trajectory.messages[-1]["role"] == "tool"
@@ -117,6 +121,26 @@ def test_agent_loop_rejects_unknown_or_multiple_tool_calls():
     )
     result = AgentLoop(SokobanToolEnvironment(), _SequenceBackend([multiple])).run()
     assert result.trajectory.metadata["terminal_reason"] == "multiple_tool_calls"
+
+
+def test_agent_loop_marks_schema_valid_but_environment_invalid_arguments_as_model_failure():
+    bad_move = AssistantMessage(
+        tool_calls=(ToolCall(id="x", name="move", arguments={"action": "X"}),)
+    )
+    result = AgentLoop(SokobanToolEnvironment(), _SequenceBackend([bad_move])).run()
+    assert result.trajectory.metadata["terminal_reason"] == "invalid_tool_call"
+    assert result.trajectory.transitions[0].valid_action is False
+
+    bad_math = AssistantMessage(
+        tool_calls=(
+            ToolCall(id="y", name="combine", arguments={"i": 0, "op": "//", "j": 1}),
+        )
+    )
+    result = AgentLoop(
+        CountdownToolEnvironment([8, 3], 5), _SequenceBackend([bad_math])
+    ).run()
+    assert result.trajectory.metadata["terminal_reason"] == "invalid_tool_call"
+    assert result.trajectory.transitions[0].valid_action is False
 
 
 def test_countdown_structured_loop_uses_same_agent_protocol():

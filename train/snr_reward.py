@@ -24,6 +24,23 @@ from agentrl.training.grpo import compute_group_advantages
 _VALID_MODES = ("off", "variance", "snr")
 
 
+def _has_structured_tool_call(completion: object) -> bool:
+    if isinstance(completion, list):
+        return any(_has_structured_tool_call(item) for item in completion)
+    if not isinstance(completion, dict):
+        return False
+    calls = completion.get("tool_calls")
+    if not isinstance(calls, list) or not calls:
+        return False
+    for call in calls:
+        if not isinstance(call, dict):
+            return False
+        function = call.get("function")
+        if not isinstance(function, dict) or function.get("name") not in {"move", "combine"}:
+            return False
+    return True
+
+
 def normalize_mode(mode: object) -> str:
     """归一化 snr_filter 取值。
 
@@ -88,8 +105,20 @@ def build_snr_reward_func(
         keep, stats = group_keep_mask(groups, mode=mode, min_var=min_var, min_snr=min_snr)
         flat_advantages = [value for group in groups for value in compute_group_advantages(group)]
         stats["zero_variance_groups"] = sum(pvariance(group) < min_var for group in groups)
+        stats["n_dropped"] = stats["n_groups"] - stats["n_kept"]
         stats["advantage_std"] = (
             pvariance(flat_advantages) ** 0.5 if len(flat_advantages) > 1 else 0.0
+        )
+        stats["zero_advantage_fraction"] = (
+            sum(abs(value) <= 1e-12 for value in flat_advantages) / len(flat_advantages)
+            if flat_advantages
+            else 0.0
+        )
+        stats["structured_call_fraction"] = (
+            sum(_has_structured_tool_call(completion) for completion in completions)
+            / len(completions)
+            if completions
+            else 0.0
         )
         snr_reward_func.last_stats = stats
         log_metric = kwargs.get("log_metric")
@@ -104,9 +133,12 @@ def build_snr_reward_func(
     snr_reward_func.last_stats = {
         "n_groups": 0,
         "n_kept": 0,
+        "n_dropped": 0,
         "batch_snr": 0.0,
         "zero_variance_groups": 0,
         "advantage_std": 0.0,
+        "zero_advantage_fraction": 0.0,
+        "structured_call_fraction": 0.0,
     }
     return snr_reward_func
 

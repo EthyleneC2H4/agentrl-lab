@@ -1,4 +1,4 @@
-"""Phase C 串行消融启动器 —— reward 三配置 × 多种子，串行消费 GPU 避免空转计费。
+"""Phase C 串行消融启动器 —— 两种 reward × 多种子，串行消费 GPU 避免空转计费。
 
 用法（GPU 机上）：
     uv run python train/run_phase_c_ablation.py --base train/configs/countdown_grpo.yaml --dry-run

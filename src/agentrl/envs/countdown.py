@@ -1,9 +1,9 @@
-"""L1b: Countdown 数字游戏 mini 版 —— 长 horizon 规划环境（turn-level 假设检验场）。
+"""L1b: Countdown 数字游戏 —— 版本化 4/5/6 数字任务的确定性状态机。
 
 状态 = 剩余数字列表。动作 (i, op, j)：用第 i、j 个数字做一次运算，
 结果替换第 i 个，删除第 j 个。只剩一个数时：等于目标 → reward +1，否则 0。
 除法仅允许整除且分母非零；减法固定为 numbers[i] - numbers[j] 方向，
-反向请交换索引。非法动作按 no-op 处理（reward 0，不改变状态）。
+反向请交换索引。非法动作 reward 0 并直接终局。
 """
 
 from __future__ import annotations

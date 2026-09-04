@@ -90,6 +90,7 @@ def test_five_arm_runner_is_paired_rotated_and_writes_auditable_artifacts(tmp_pa
     result = EvaluationRunner(config, backend_factory=_SolvingBackend).run()
     assert result.manifest["status"] == "complete"
     assert result.manifest["task_manifest_sha256"]
+    assert result.manifest["dependency_lock_sha256"]
     assert result.manifest["arm_orders"] == [
         ["naive_truncate", "head_only", "oracle", "off", "structured"]
     ]
@@ -139,3 +140,18 @@ def test_config_rejects_existing_output_and_incomplete_formal_test_set(tmp_path)
     fresh.require_complete_test_set = True
     with pytest.raises(ValueError, match="每个难度恰好 100"):
         fresh.load_tasks()
+
+
+def test_formal_config_requires_all_five_arms(tmp_path):
+    config = _config(tmp_path, arms=("structured", "naive_truncate"))
+    config.require_complete_test_set = True
+    config.condition = "formal"
+    with pytest.raises(ValueError, match="五臂"):
+        config.validate()
+
+
+def test_validation_split_can_use_one_frozen_arm_without_opening_test(tmp_path):
+    config = _config(tmp_path, arms=("structured",))
+    config.split = "validation"
+    config.condition = "reward-selection"
+    config.validate()

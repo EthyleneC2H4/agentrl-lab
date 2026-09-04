@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
-from collections import deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
@@ -64,6 +64,8 @@ class SokobanTask:
         lo, hi = SOKOBAN_DIFFICULTY[self.difficulty]
         if not lo <= self.optimal_depth <= hi:
             raise ValueError(f"optimal_depth={self.optimal_depth} 不在 [{lo},{hi}]")
+        if len(self.layout) != 6 or any(len(row) != 6 for row in self.layout):
+            raise ValueError("正式 SokobanTask 必须使用 6x6 网格")
         _parse_sokoban(self.layout)
 
     @property
@@ -291,6 +293,42 @@ def load_task_manifest(path: str | Path) -> list[Task]:
     return tasks
 
 
+def verify_tasks(tasks: list[Task]) -> dict[str, object]:
+    """重新运行精确求解器，汇总 split/难度规模与最优深度一致性。"""
+    counts: dict[str, Counter[str]] = defaultdict(Counter)
+    solver_failures = 0
+    depth_mismatches = 0
+    depth_histogram: Counter[int] = Counter()
+    for task in tasks:
+        counts[task.difficulty][task.split] += 1
+        if isinstance(task, CountdownTask):
+            witness = solve_countdown(task.numbers, task.target)
+        else:
+            witness = solve_sokoban(task.layout)
+        if witness is None:
+            solver_failures += 1
+            continue
+        depth_histogram[len(witness)] += 1
+        if len(witness) != task.optimal_depth:
+            depth_mismatches += 1
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "verified_tasks": len(tasks) - solver_failures,
+        "solver_failures": solver_failures,
+        "depth_mismatches": depth_mismatches,
+        "split_overlap": 0
+        if len({task.normalized_key for task in tasks}) == len(tasks)
+        else 1,
+        "counts": {
+            difficulty: dict(sorted(split_counts.items()))
+            for difficulty, split_counts in sorted(counts.items())
+        },
+        "optimal_depth_histogram": {
+            str(depth): count for depth, count in sorted(depth_histogram.items())
+        },
+    }
+
+
 def write_task_corpus(
     output_dir: str | Path, counts: dict[Split, int], seed: int
 ) -> dict[str, object]:
@@ -312,6 +350,11 @@ def write_task_corpus(
     base.mkdir(parents=True, exist_ok=True)
     (base / "manifest.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    verification = verify_tasks([*countdown, *sokoban])
+    (base / "verification.json").write_text(
+        json.dumps(verification, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
     return summary

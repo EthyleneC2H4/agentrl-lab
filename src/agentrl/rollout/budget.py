@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import copy
+import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -18,7 +20,7 @@ class ChatTokenizer(Protocol):
         conversation: list[dict[str, object]],
         tools: list[dict[str, object]] | None = None,
         **kwargs,
-    ) -> list[int]: ...
+    ) -> object: ...
 
     def encode(self, text: str, add_special_tokens: bool = False) -> list[int]: ...
 
@@ -66,14 +68,17 @@ class PromptBudgeter:
         messages: list[dict[str, object]],
         tools: list[dict[str, object]] | None = None,
     ) -> list[int]:
-        ids = self.tokenizer.apply_chat_template(
+        encoded = self.tokenizer.apply_chat_template(
             messages,
             tools=tools or [],
             add_generation_prompt=True,
             tokenize=True,
         )
+        ids = encoded.get("input_ids") if isinstance(encoded, Mapping) else encoded
         if not isinstance(ids, list) or not all(isinstance(token, int) for token in ids):
-            raise TypeError("tokenizer.apply_chat_template 必须返回 list[int]")
+            raise TypeError(
+                "tokenizer.apply_chat_template 必须返回 list[int] 或含 input_ids 的映射"
+            )
         return ids
 
     def count(
@@ -139,7 +144,9 @@ def _split_information(text: str) -> tuple[str, str]:
             continue
         if normalized.startswith(ANCHOR_PREFIXES):
             anchors.append(normalized)
-        elif normalized.startswith(("ILLEGAL", "LAST_ACTION", "SOLVED", "DONE")):
+        elif normalized.startswith(
+            ("ACTION_HISTORY", "ILLEGAL", "LAST_ACTION", "SOLVED", "DONE")
+        ):
             priority.append(normalized)
         else:
             ordinary.append(normalized)
@@ -177,6 +184,8 @@ class TokenizerPromptCompressor:
                 arm=arm,
             )
 
+        prepared = self._collapse_tool_history(prepared)
+
         slots = self._compressible_slots(prepared)
         if arm in {"structured", "oracle"}:
             self._prepare_informed_base(prepared, slots, arm, oracle_state)
@@ -191,7 +200,7 @@ class TokenizerPromptCompressor:
                 f"{error_label}超过预算 {self.budget_tokens}；请提高模型输入预算"
             )
 
-        # 最新状态优先。消息本身及 assistant tool-call 历史均完整保留，仅压缩文本内容。
+        # 最新状态优先；动作账本和当前状态共同竞争剩余语义预算。
         for index, original in reversed(slots):
             base = str(prepared[index].get("content", ""))
             optional = self._optional_text(original, arm, base)
@@ -211,6 +220,65 @@ class TokenizerPromptCompressor:
             budget_tokens=packed.budget_tokens,
             arm=arm,
         )
+
+    @staticmethod
+    def _collapse_tool_history(
+        messages: list[dict[str, object]],
+    ) -> list[dict[str, object]]:
+        """保留全部动作序列与最新状态，移除重复的 tool-call 消息封装。
+
+        AgentLoop 与 Trajectory 仍保留原始完整历史；本变换只作用于四个 bounded
+        模型输入，且所有臂使用同一动作账本，避免消息封装开销成为额外变量。
+        """
+        if len(messages) <= 2:
+            return messages
+        system_messages = [
+            copy.deepcopy(message) for message in messages if message.get("role") == "system"
+        ]
+        latest_state = ""
+        actions: list[str] = []
+        for message in messages:
+            role = message.get("role")
+            content = message.get("content")
+            if role in {"user", "tool"} and isinstance(content, str):
+                latest_state = content
+            if role != "assistant":
+                continue
+            calls = message.get("tool_calls")
+            if not isinstance(calls, list):
+                continue
+            for call in calls:
+                action = TokenizerPromptCompressor._compact_action(call)
+                if action:
+                    actions.append(action)
+        ledger = "ACTION_HISTORY " + " | ".join(actions) if actions else ""
+        current = "\n".join(part for part in (ledger, latest_state) if part)
+        return [*system_messages, {"role": "user", "content": current}]
+
+    @staticmethod
+    def _compact_action(call: object) -> str:
+        if not isinstance(call, dict):
+            return ""
+        function = call.get("function")
+        if not isinstance(function, dict):
+            return ""
+        name = function.get("name")
+        arguments = function.get("arguments", {})
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except json.JSONDecodeError:
+                arguments = {}
+        if not isinstance(name, str) or not isinstance(arguments, dict):
+            return ""
+        if name == "move":
+            return f"move:{arguments.get('action', '?')}"
+        if name == "combine":
+            left = arguments.get("i", "?")
+            operator = arguments.get("op", "?")
+            right = arguments.get("j", "?")
+            return f"combine:{left}{operator}{right}"
+        return name
 
     @staticmethod
     def _compressible_slots(
