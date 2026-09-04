@@ -2,7 +2,11 @@ import json
 
 import pytest
 
-from agentrl.rollout.budget import PromptBudgeter, PromptBudgetError
+from agentrl.rollout.budget import (
+    PromptBudgeter,
+    PromptBudgetError,
+    TokenizerPromptCompressor,
+)
 
 
 class _CharTokenizer:
@@ -16,6 +20,14 @@ class _CharTokenizer:
             sort_keys=True,
         )
         return [ord(char) + 1 for char in wire]
+
+    def encode(self, text, add_special_tokens=False):
+        assert add_special_tokens is False
+        return [ord(char) + 1 for char in text]
+
+    def decode(self, ids, skip_special_tokens=True):
+        assert skip_special_tokens is True
+        return "".join(chr(token - 1) for token in ids if token)
 
 
 def test_prompt_budgeter_left_pads_with_attention_mask_not_visible_text():
@@ -53,3 +65,62 @@ def test_prompt_budget_requires_tokenizer_pad_id():
 def test_prompt_budget_rejects_nonpositive_budget():
     with pytest.raises(ValueError, match="budget_tokens"):
         PromptBudgeter(_CharTokenizer(), budget_tokens=0)
+
+
+@pytest.mark.parametrize("mode", ["structured", "naive_truncate", "head_only", "oracle"])
+def test_tokenizer_prompt_compressor_enforces_equal_tensor_budget(mode: str):
+    tokenizer = _CharTokenizer()
+    messages = [
+        {"role": "system", "content": "solve"},
+        {
+            "role": "user",
+            "content": (
+                "boilerplate " * 80
+                + "\nGRID\n######\n# @  #\n#  $ #\n#   *#\n######"
+                + "\nPOS player=(2,2) box=(3,3) target=(4,4)\nSTEP 7"
+            ),
+        },
+    ]
+    tools = [{"type": "function", "function": {"name": "move", "parameters": {}}}]
+    prepared = TokenizerPromptCompressor(tokenizer, budget_tokens=512).prepare(
+        messages, tools, mode
+    )
+    assert prepared.tensor_tokens == len(prepared.input_ids) == 512
+    assert prepared.semantic_tokens <= 512
+    assert len(prepared.attention_mask) == 512
+    assert "[PAD]" not in str(prepared.messages)
+    if mode in {"structured", "oracle"}:
+        compacted = str(prepared.messages[1]["content"])
+        assert "GRID" in compacted and "######" in compacted
+        assert "POS player=" in compacted and "STEP 7" in compacted
+
+
+def test_off_prompt_is_unbounded_and_not_padded():
+    tokenizer = _CharTokenizer()
+    messages = [{"role": "user", "content": "x" * 600}]
+    prepared = TokenizerPromptCompressor(tokenizer, budget_tokens=128).prepare(
+        messages, [], "off"
+    )
+    assert prepared.semantic_tokens > 128
+    assert prepared.tensor_tokens == prepared.semantic_tokens
+    assert all(prepared.attention_mask)
+
+
+def test_structured_prompt_fails_if_anchor_floor_exceeds_budget():
+    tokenizer = _CharTokenizer()
+    messages = [{"role": "user", "content": "\n".join(["POS " + "x" * 80] * 10)}]
+    with pytest.raises(PromptBudgetError, match="不可压缩锚点"):
+        TokenizerPromptCompressor(tokenizer, budget_tokens=128).prepare(
+            messages, [], "structured"
+        )
+
+
+def test_oracle_uses_environment_truth_instead_of_line_prefix_heuristics():
+    tokenizer = _CharTokenizer()
+    messages = [{"role": "user", "content": "untrusted prose without anchors"}]
+    truth = "CANONICAL GRID STATE\nplayer=(2,1) box=(3,3)"
+    prepared = TokenizerPromptCompressor(tokenizer, budget_tokens=256).prepare(
+        messages, [], "oracle", oracle_state=truth
+    )
+    assert prepared.messages[-1]["content"] == truth
+    assert "untrusted prose" not in str(prepared.messages)

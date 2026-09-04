@@ -4,6 +4,7 @@ import pytest
 
 from agentrl.envs.sokoban_mini import SOLUTION
 from agentrl.envs.tool_env import CountdownToolEnvironment, SokobanToolEnvironment
+from agentrl.llm.local import GenerationUsage
 from agentrl.llm.provider import ProviderError
 from agentrl.llm.types import AssistantMessage, ToolCall
 from agentrl.rollout.agent_loop import AgentLoop, AgentLoopError
@@ -14,6 +15,7 @@ class _SequenceBackend:
         self.replies = list(replies)
         self.message_snapshots: list[list[dict[str, object]]] = []
         self.tool_snapshots: list[list[dict[str, object]]] = []
+        self.last_usage = GenerationUsage(0, 0, 0)
 
     def complete_message(self, messages, tools=None, **kwargs):
         del kwargs
@@ -22,7 +24,17 @@ class _SequenceBackend:
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
+        self.last_usage = GenerationUsage(120 + len(self.message_snapshots), 512, 7)
         return reply
+
+
+class _OracleAwareBackend(_SequenceBackend):
+    def __init__(self, replies):
+        super().__init__(replies)
+        self.oracle_states = []
+
+    def set_oracle_state(self, state):
+        self.oracle_states.append(state)
 
 
 def _move(action: str, call_id: str) -> AssistantMessage:
@@ -47,6 +59,22 @@ def test_agent_loop_keeps_full_tool_history_and_solves():
     assert len(result.trajectory.messages) == 2 + 2 * len(SOLUTION)
     assert result.trajectory.messages[-2]["tool_calls"][0]["function"]["name"] == "move"
     assert result.trajectory.messages[-1]["role"] == "tool"
+    assert [step.prompt_tokens for step in result.trajectory.transitions] == [
+        121 + index for index in range(len(SOLUTION))
+    ]
+    assert all(step.completion_tokens == 7 for step in result.trajectory.transitions)
+    assert result.trajectory.metadata["tensor_prompt_tokens"] == [512] * len(SOLUTION)
+
+
+def test_agent_loop_refreshes_environment_truth_before_each_completion():
+    backend = _OracleAwareBackend([_move("R", "a"), _move("R", "b")])
+    AgentLoop(SokobanToolEnvironment(), backend, max_tool_iterations=2).run()
+    assert len(backend.oracle_states) == 2
+    assert all(
+        "GRID" in state and "You are controlling" not in state
+        for state in backend.oracle_states
+    )
+    assert backend.oracle_states[0] != backend.oracle_states[1]
 
 
 def test_agent_loop_no_tool_call_is_model_failure_without_fallback():

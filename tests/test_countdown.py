@@ -17,6 +17,14 @@ def test_solve_two_steps():
     assert rs[-1].done is True
 
 
+def test_step_after_terminal_episode_raises():
+    env = Countdown([8, 4], 12)
+    env.reset()
+    assert env.step("0 + 1").done
+    with pytest.raises(RuntimeError, match="终局"):
+        env.step("0 + 1")
+
+
 def test_illegal_division_ends_with_zero():
     # 8 // 3 不整除 → 非法，终局 reward 0
     rs = _play([8, 3], 5, ["0 // 1"])

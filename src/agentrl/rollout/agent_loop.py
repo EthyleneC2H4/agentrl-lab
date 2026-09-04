@@ -38,6 +38,8 @@ class StructuredEnvironment(Protocol):
 
     def _outcome_reward(self) -> float: ...
 
+    def _oracle_state(self) -> str: ...
+
 
 class AgentLoopError(RuntimeError):
     """正式 rollout 的基础设施错误；该 run 不得计入实验。"""
@@ -73,9 +75,40 @@ class AgentLoop:
         ]
         tools = [spec.as_openai_tool() for spec in self.environment.tool_specs]
         trajectory = Trajectory(env_name=self.environment.name, seed=seed)
+        trajectory.model_revision = getattr(self.backend, "model_revision", None)
+        trajectory.tokenizer_revision = getattr(self.backend, "tokenizer_revision", None)
+        trajectory.metadata["tensor_prompt_tokens"] = []
+        trajectory.metadata["prompt_tokens"] = []
+        trajectory.metadata["completion_tokens"] = []
+        trajectory.metadata["state_facts_total"] = 0
+        trajectory.metadata["state_facts_kept"] = 0
 
         for turn in range(self.max_tool_iterations):
+            set_oracle_state = getattr(self.backend, "set_oracle_state", None)
+            if callable(set_oracle_state):
+                set_oracle_state(self.environment._oracle_state())
             assistant = self._complete(messages, tools, seed)
+            usage = getattr(self.backend, "last_usage", None)
+            prompt_tokens = int(getattr(usage, "prompt_tokens", 0))
+            tensor_tokens = int(getattr(usage, "tensor_tokens", prompt_tokens))
+            completion_tokens = int(getattr(usage, "completion_tokens", 0))
+            facts_total = int(getattr(usage, "state_facts_total", 0))
+            facts_kept = int(getattr(usage, "state_facts_kept", 0))
+            trajectory.metadata["state_facts_total"] = (
+                int(trajectory.metadata["state_facts_total"]) + facts_total
+            )
+            trajectory.metadata["state_facts_kept"] = (
+                int(trajectory.metadata["state_facts_kept"]) + facts_kept
+            )
+            tensor_history = trajectory.metadata["tensor_prompt_tokens"]
+            if isinstance(tensor_history, list):
+                tensor_history.append(tensor_tokens)
+            prompt_history = trajectory.metadata["prompt_tokens"]
+            if isinstance(prompt_history, list):
+                prompt_history.append(prompt_tokens)
+            completion_history = trajectory.metadata["completion_tokens"]
+            if isinstance(completion_history, list):
+                completion_history.append(completion_tokens)
             messages.append(assistant.as_chat_message())
             calls = assistant.tool_calls
             if not calls:
@@ -96,6 +129,8 @@ class AgentLoop:
                         done=True,
                         tool_name=call.name,
                         tool_arguments=call.arguments,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
                         valid_action=False,
                     )
                 )
@@ -119,6 +154,8 @@ class AgentLoop:
                     done=self.environment.done,
                     tool_name=call.name,
                     tool_arguments=call.arguments,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
                     valid_action=True,
                 )
             )

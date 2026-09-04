@@ -48,11 +48,13 @@ def echo_trap_ratio(trajectories: list[Trajectory], ngram: int = 3) -> float:
         if total < ngram or total == 0:
             ratios.append(0.0)
             continue
-        counts: Counter[tuple[str, ...]] = Counter(
-            tuple(acts[i : i + ngram]) for i in range(total - ngram + 1)
-        )
-        covered = sum(c * ngram for gram, c in counts.items() if c > 1)
-        ratios.append(min(covered / total, 1.0))
+        windows = [tuple(acts[i : i + ngram]) for i in range(total - ngram + 1)]
+        counts: Counter[tuple[str, ...]] = Counter(windows)
+        covered_positions: set[int] = set()
+        for start, gram in enumerate(windows):
+            if counts[gram] > 1:
+                covered_positions.update(range(start, start + ngram))
+        ratios.append(len(covered_positions) / total)
     return fmean(ratios)
 
 

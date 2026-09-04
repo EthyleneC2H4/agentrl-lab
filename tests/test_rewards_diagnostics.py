@@ -52,6 +52,11 @@ def test_echo_trap_detects_loop():
     assert echo_trap_ratio(loop) > echo_trap_ratio(diverse)
 
 
+def test_echo_trap_counts_overlapping_windows_by_union_not_double_counting():
+    trajectory = _traj(["A", "A", "A", "B"])
+    assert echo_trap_ratio([trajectory], ngram=2) == 0.75
+
+
 def test_group_variance_series_and_report():
     trajs = [_traj(["R", "R"]), _traj(["U", "D"], total_reward=0.0, solved=False)]
     groups = [[1.0, 1.0], [0.0, 1.0]]

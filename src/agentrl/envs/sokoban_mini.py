@@ -57,6 +57,7 @@ class SokobanMini:
         self._box = (0, 0)
         self._target = (0, 0)
         self._steps = 0
+        self._terminal = False
         self.name = "sokoban-mini"
         self._parse()
 
@@ -86,12 +87,15 @@ class SokobanMini:
         del seed  # 确定性环境：种子仅为接口兼容保留
         self._player, self._box = self._initial
         self._steps = 0
+        self._terminal = False
         return self._render()
 
     def _blocked(self, pos: tuple[int, int]) -> bool:
         return pos in self._walls
 
     def step(self, action: str) -> StepResult:
+        if self._terminal:
+            raise RuntimeError("episode 已终局；请先调用 reset()")
         if action not in ACTIONS:
             raise ValueError(f"非法动作: {action!r}，可选 {sorted(ACTIONS)}")
         dy, dx = ACTIONS[action]
@@ -110,6 +114,7 @@ class SokobanMini:
         solved = self._box == self._target
         done = solved
         truncated = (not done) and self._steps >= MAX_STEPS
+        self._terminal = done or truncated
         reward = 1.0 if solved else 0.0
         return StepResult(
             obs=self._render(last_action=action, moved_box=moved_box),
@@ -118,7 +123,16 @@ class SokobanMini:
             info={"truncated": truncated, "solved": solved, "steps": self._steps},
         )
 
-    def _render(self, last_action: str | None = None, moved_box: bool = False) -> str:
+    def state_observation(self) -> str:
+        """无样板文本的环境状态真值，供 oracle 与事实存活率使用。"""
+        return self._render(include_boilerplate=False)
+
+    def _render(
+        self,
+        last_action: str | None = None,
+        moved_box: bool = False,
+        include_boilerplate: bool | None = None,
+    ) -> str:
         rows = []
         for y in range(len(self.layout)):
             row = []
@@ -141,7 +155,7 @@ class SokobanMini:
         if last_action:
             parts.append(f"LAST_ACTION {last_action} moved_box={moved_box}")
         body = "\n".join(parts)
-        if self.verbose_obs:
+        if include_boilerplate if include_boilerplate is not None else self.verbose_obs:
             # 模拟真实 LLM 工具输出中的冗余样板文本，供压缩消融使用
             body = BOILERPLATE + BOILERPLATE + "\n" + body + "\n" + BOILERPLATE
         return body

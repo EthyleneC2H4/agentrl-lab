@@ -1,3 +1,5 @@
+import pytest
+
 from agentrl.envs.sokoban_mini import SOLUTION, SokobanMini, run_scripted_solution
 
 
@@ -8,6 +10,16 @@ def test_scripted_solution_solves():
     assert done is True
     assert final_reward == 1.0
     assert len(steps) <= len(SOLUTION)
+
+
+def test_step_after_solved_episode_raises():
+    env = SokobanMini()
+    env.reset()
+    for action in SOLUTION:
+        result = env.step(action)
+    assert result.done
+    with pytest.raises(RuntimeError, match="终局"):
+        env.step("R")
 
 
 def test_determinism():

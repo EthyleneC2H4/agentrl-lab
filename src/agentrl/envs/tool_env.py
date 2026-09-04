@@ -86,6 +86,9 @@ class SokobanToolEnvironment:
     def _outcome_reward(self) -> float:
         return self._last_reward
 
+    def _oracle_state(self) -> str:
+        return self.env.state_observation()  # type: ignore[attr-defined]
+
     def move(self, action: str) -> str:
         """
         Move the robot one cell in the given direction.
@@ -170,6 +173,9 @@ class CountdownToolEnvironment:
 
     def _outcome_reward(self) -> float:
         return self._last_reward
+
+    def _oracle_state(self) -> str:
+        return self.env.state_observation()
 
     def _training_reward(self) -> float:
         if self.reward_mode == "outcome":

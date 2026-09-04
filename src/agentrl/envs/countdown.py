@@ -39,11 +39,13 @@ class Countdown:
         self.name = "countdown"
         self._numbers: list[int] = []
         self._steps = 0
+        self._terminal = False
 
     def reset(self, seed: int | None = None) -> str:
         del seed
         self._numbers = list(self.initial_numbers)
         self._steps = 0
+        self._terminal = False
         return self._render()
 
     @property
@@ -52,6 +54,8 @@ class Countdown:
         return tuple(self._numbers)
 
     def step(self, action: str) -> StepResult:
+        if self._terminal:
+            raise RuntimeError("episode 已终局；请先调用 reset()")
         # 动作格式: "i op j"，如 "0 * 1"
         parts = action.split()
         legal = False
@@ -72,6 +76,7 @@ class Countdown:
         if not legal:
             finished = True  # 非法动作直接终局（reward 0），避免无效长轨迹
         done = finished
+        self._terminal = done
         reward = 1.0 if solved else 0.0
         return StepResult(
             obs=self._render(),
@@ -85,3 +90,7 @@ class Countdown:
             f"TARGET {self.target}\nNUMBERS {self._numbers}\n"
             f"STEP {self._steps}\nACTION_FORMAT 'i op j' with op in {list(OPS)}"
         )
+
+    def state_observation(self) -> str:
+        """当前环境状态真值，供 oracle 与事实存活率使用。"""
+        return self._render()
