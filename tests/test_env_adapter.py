@@ -1,5 +1,8 @@
+import inspect
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "train"))
 
@@ -10,10 +13,10 @@ from env_adapter import (  # noqa: E402
 )
 
 
-def test_sokoban_reset_returns_instruction():
+def test_sokoban_reset_returns_initial_grid_observation():
     adapter = SokobanTRLAdapter()
     prompt = adapter.reset()
-    assert "warehouse robot" in prompt or "Sokoban" in prompt or "6x6" in prompt
+    assert "GRID" in prompt and "POS player=" in prompt
 
 
 def test_sokoban_move_tool_and_reward():
@@ -63,35 +66,49 @@ def test_countdown_illegal_ends_with_zero():
 
 
 def test_format_reward_trl_signature():
-    completions = ["ACTION: R", "I will move right", "ACTION：D"]
+    completions = [
+        "ACTION: R",
+        "I will move right",
+        [
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"function": {"name": "move", "arguments": '{"action":"D"}'}}
+                ],
+            }
+        ],
+    ]
     scores = format_action_reward(completions)
     assert scores == [1.0, 0.0, 1.0]
 
 
-def test_countdown_reward_mode_turn_vs_outcome():
-    # 全程非法：outcome=0；turn 比例=0
-    bad = CountdownTRLAdapter([8, 4, 2], target=16, reward_mode="turn")
-    bad.reset()
-    bad.combine(0, "+", 0)  # i==j 非法 → 终局
-    assert bad._outcome_reward() == 0.0
+def test_countdown_reward_mode_uses_verified_progress_not_legality():
+    shaped = CountdownTRLAdapter(
+        [8, 4, 2], target=16, reward_mode="outcome_plus_verified_progress"
+    )
+    shaped.reset()
+    shaped.combine(0, "*", 1)
+    assert shaped._outcome_reward() == 0.0
+    assert shaped._training_reward() == pytest.approx(0.1)
 
-    # 两步全合法未解出：outcome 分量 0，turn 比例 1.0
-    mixed = CountdownTRLAdapter([8, 4, 2], target=16, reward_mode="mixed", lam=0.5)
-    mixed.reset()
-    mixed.combine(1, "-", 2)   # 4-2=2 合法 → 剩 [2,8]（结果前置）
-    mixed.combine(1, "//", 0)  # 8//2=4 ≠ 16 合法但终局
-    assert mixed._total_moves == 2 and mixed._legal_moves == 2
-    assert mixed._outcome_reward() == 0.5 * 1.0
+    wrong = CountdownTRLAdapter(
+        [8, 4, 2], target=16, reward_mode="outcome_plus_verified_progress"
+    )
+    wrong.reset()
+    wrong.combine(1, "+", 2)  # [6,8] 已无法得到 16，仅“合法”不应得分
+    assert wrong._training_reward() == 0.0
+
+    for legacy in ("turn", "mixed"):
+        with pytest.raises(ValueError, match="已移除"):
+            CountdownTRLAdapter([8, 4, 2], target=16, reward_mode=legacy)
 
 
-def test_countdown_sampled_tasks_are_solvable():
-    adapter = CountdownTRLAdapter(seed=42, sample_tasks=True)
-    for _ in range(30):
-        prompt = adapter.reset()
-        assert "TARGET" in prompt
-        nums = list(adapter.env.initial_numbers)
-        target = adapter.env.target
-        assert _solvable(tuple(nums), target), f"{nums}->{target} 无解"
+def test_countdown_reset_receives_manifest_task_fields():
+    adapter = CountdownTRLAdapter()
+    prompt = adapter.reset(numbers=[1, 2, 3, 4], target=10, task_id="task-1")
+    assert "TARGET 10" in prompt and "NUMBERS [1, 2, 3, 4]" in prompt
+    assert adapter.task_id == "task-1"
 
 
 def _solvable(nums: tuple[int, ...], target: int) -> bool:
@@ -124,3 +141,15 @@ def test_sokoban_adapter_wraps_compressed_env():
     obs = adapter.move("R")
     assert "You are controlling" not in obs  # 样板被 oracle 压缩
     assert "POS" in obs
+
+
+def test_trl_adapter_public_tool_surface_is_exact():
+    def public_callables(instance):
+        return {
+            name
+            for name, value in inspect.getmembers(instance, callable)
+            if not name.startswith("_")
+        }
+
+    assert public_callables(SokobanTRLAdapter()) == {"move", "reset"}
+    assert public_callables(CountdownTRLAdapter()) == {"combine", "reset"}

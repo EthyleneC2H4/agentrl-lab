@@ -8,6 +8,7 @@ from agentrl.llm.provider import (
     ProviderError,
     provider_from_env,
 )
+from agentrl.llm.types import AssistantMessage, ToolCall
 
 
 @pytest.fixture(autouse=True)
@@ -52,6 +53,80 @@ def test_complete_returns_content():
     out = p.complete([{"role": "user", "content": "obs"}])
     assert out == "ACTION: R"
     assert p.calls == 1
+
+
+def test_complete_message_parses_structured_tool_call_and_sends_tools():
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(__import__("json").loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call-1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "move",
+                                        "arguments": '{"action":"R"}',
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ]
+            },
+        )
+
+    provider = ChatProvider(
+        config=ProviderConfig(base_url="https://fake.local/v1", api_key="k", model="m"),
+        transport=httpx.MockTransport(handler),
+    )
+    tools = [{"type": "function", "function": {"name": "move", "parameters": {}}}]
+    message = provider.complete_message(
+        [{"role": "user", "content": "GRID"}], tools=tools, temperature=0.0
+    )
+    assert message == AssistantMessage(
+        content=None,
+        tool_calls=(ToolCall(id="call-1", name="move", arguments={"action": "R"}),),
+    )
+    assert seen[0]["tools"] == tools
+
+
+def test_complete_message_rejects_malformed_tool_arguments():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "x",
+                                    "type": "function",
+                                    "function": {"name": "move", "arguments": "not-json"},
+                                }
+                            ],
+                        }
+                    }
+                ]
+            },
+        )
+
+    provider = ChatProvider(
+        config=ProviderConfig(base_url="https://fake.local/v1", api_key="k", model="m"),
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(ProviderError, match="tool arguments"):
+        provider.complete_message([{"role": "user", "content": "GRID"}])
 
 
 def test_complete_http_error_raises():

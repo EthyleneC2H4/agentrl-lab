@@ -16,10 +16,10 @@ None 语义与分组连续性须在上卡冒烟时实测验证（P0-1 预留项�
 from __future__ import annotations
 
 from collections.abc import Callable
-
-from env_adapter import format_action_reward
+from statistics import pvariance
 
 from agentrl.training.filtering import group_keep_mask
+from agentrl.training.grpo import compute_group_advantages
 
 _VALID_MODES = ("off", "variance", "snr")
 
@@ -68,7 +68,7 @@ def build_snr_reward_func(
     def snr_reward_func(
         prompts, completions, environments=None, **kwargs
     ) -> list[float | None]:
-        del prompts, kwargs
+        del prompts
         if environments is None:
             raise ValueError(
                 "snr_reward_func 需要 environments kwarg（environment_factory 路径）；"
@@ -78,19 +78,36 @@ def build_snr_reward_func(
             raise ValueError(
                 f"environments({len(environments)}) 与 completions({len(completions)}) 数量不一致"
             )
-        fmt = format_action_reward(completions)
-        scores = [env._outcome_reward() + f for env, f in zip(environments, fmt)]
+        scores = [
+            env._training_reward() if hasattr(env, "_training_reward") else env._outcome_reward()
+            for env in environments
+        ]
         # 三模式统一走分组路径：off 组全保留 → 输出与直通逐值相等，
         # last_stats 语义三模式同构（n_groups/n_kept 均以「组」为单位）
         groups = _group_scores(scores, num_generations)
         keep, stats = group_keep_mask(groups, mode=mode, min_var=min_var, min_snr=min_snr)
+        flat_advantages = [value for group in groups for value in compute_group_advantages(group)]
+        stats["zero_variance_groups"] = sum(pvariance(group) < min_var for group in groups)
+        stats["advantage_std"] = (
+            pvariance(flat_advantages) ** 0.5 if len(flat_advantages) > 1 else 0.0
+        )
         snr_reward_func.last_stats = stats
+        log_metric = kwargs.get("log_metric")
+        if callable(log_metric):
+            for name, value in stats.items():
+                log_metric(f"snr/{name}", float(value))
         out: list[float | None] = []
         for g, keep_g in enumerate(keep):
             out.extend(groups[g] if keep_g else [None] * num_generations)
         return out
 
-    snr_reward_func.last_stats = {"n_groups": 0, "n_kept": 0, "batch_snr": 0.0}
+    snr_reward_func.last_stats = {
+        "n_groups": 0,
+        "n_kept": 0,
+        "batch_snr": 0.0,
+        "zero_variance_groups": 0,
+        "advantage_std": 0.0,
+    }
     return snr_reward_func
 
 

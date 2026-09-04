@@ -18,6 +18,15 @@ agentrl = "agentrl.cli:app"
 
 [dependency-groups]
 dev = ["pytest>=8.2", "ruff>=0.6"]
+train = [
+    "accelerate>=1.10,<2",
+    "datasets>=4,<5",
+    "jmespath>=1,<2",
+    "peft>=0.17,<1",
+    "torch>=2.8,<3",
+    "transformers>=5.2,<6",
+    "trl==1.10.0",
+]
 
 [build-system]
 requires = ["hatchling"]

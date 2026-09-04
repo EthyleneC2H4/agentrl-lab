@@ -3,14 +3,18 @@ model_name: Qwen/Qwen2.5-0.5B-Instruct
 output_dir: runs/sokoban_grpo_s0
 env: sokoban                   # sokoban | countdown
 compress_mode: off             # 五臂扫描时由 run_phase_d 覆写：structured 等
+task_manifest: data/tasks/v1/sokoban.jsonl
+task_split: train
 
 # 优化
 learning_rate: 1.0e-4
 max_steps: 1500                # 全长；--smoke 时强制 ≤100
 per_device_train_batch_size: 8
 num_generations: 8             # GRPO 组大小 G
-max_prompt_length: 512
+generation_batch_size: 32      # 4 个 group / filtering batch
 max_completion_length: 32      # 动作极短，防冗长
+max_tool_calling_iterations: 32
+max_model_length: 2048
 temperature: 1.0
 logging_steps: 5
 
@@ -21,7 +25,7 @@ lora_alpha: 32
 lora_dropout: 0.05
 
 # 推理后端：vLLM colocate 可选（显存不足时置 false 走 transformers 生成）
-use_vllm: true
+use_vllm: false
 
 # P1-4 SNR 组过滤（Phase E on/off 消融开关）：off | variance | snr
 snr_filter: "off"

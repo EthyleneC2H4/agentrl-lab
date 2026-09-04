@@ -18,11 +18,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from grpo_l1a import load_config  # noqa: E402
 
-REWARD_MODES = ("outcome", "turn", "mixed")
+REWARD_MODES = ("outcome", "outcome_plus_verified_progress")
 
 
 def plan_runs(base: dict, seeds: list[int], out_root: Path) -> list[tuple[str, dict]]:
-    """派生全部 (run_name, config) 组合：3 reward 模式 × seeds。"""
+    """派生全部 (run_name, config) 组合：2 reward 模式 × seeds。"""
     plans: list[tuple[str, dict]] = []
     for mode in REWARD_MODES:
         for seed in seeds:
@@ -46,7 +46,7 @@ def main() -> int:
     parser.add_argument(
         "--base", default=str(Path(__file__).parent / "configs/countdown_grpo.yaml")
     )
-    parser.add_argument("--seeds", default="0,1")
+    parser.add_argument("--seeds", default="0,1,2")
     parser.add_argument(
         "--out-root", default=str(Path(__file__).parents[1] / "runs/phase_c")
     )

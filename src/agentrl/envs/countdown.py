@@ -46,6 +46,11 @@ class Countdown:
         self._steps = 0
         return self._render()
 
+    @property
+    def numbers(self) -> tuple[int, ...]:
+        """当前剩余数字的只读快照，供求解验证与诊断使用。"""
+        return tuple(self._numbers)
+
     def step(self, action: str) -> StepResult:
         # 动作格式: "i op j"，如 "0 * 1"
         parts = action.split()

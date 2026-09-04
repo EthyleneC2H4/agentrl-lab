@@ -19,6 +19,9 @@ class _FakeEnv:
     def _outcome_reward(self) -> float:
         return self._outcome
 
+    def _training_reward(self) -> float:
+        return self._outcome
+
 
 def _call(func, outcomes: list[float], completions: list[str] | None = None):
     comps = completions if completions is not None else ["ACTION: R"] * len(outcomes)
@@ -29,31 +32,26 @@ def _call(func, outcomes: list[float], completions: list[str] | None = None):
 def test_off_mode_returns_plain_sum_no_none():
     func = build_snr_reward_func(num_generations=2, mode="off")
     out = _call(func, [1.0, 1.0, 0.0, 0.0])
-    assert out == [2.0, 2.0, 1.0, 1.0]  # outcome + 格式分(全 1)
+    assert out == [1.0, 1.0, 0.0, 0.0]
     assert all(v is not None for v in out)
     assert not any(v is None for v in out)
 
 
-def test_off_mode_matches_legacy_dual_column_sum():
-    """mode=off 与旧「env 列 + 格式列」求和逐值等价（对照臂不漂移）。"""
-    # 统一路径后 off 也走分组（批必须被 G 整除——TRL 配置约束），故 G=2
+def test_completion_format_does_not_change_training_reward():
+    """格式合规只作诊断；相同环境 outcome 必须得到相同训练奖励。"""
     func = build_snr_reward_func(num_generations=2, mode="off")
     outcomes = [1.0, 0.0, 0.5, 0.0]
     completions = ["ACTION: U", "garbage", "", "ACTION: L"]
     out = _call(func, outcomes, completions)
-    expected = [
-        o + (1.0 if any(k in c for k in ("ACTION:", "ACTION：")) else 0.0)
-        for o, c in zip(outcomes, completions)
-    ]
-    assert out == expected
+    assert out == outcomes
 
 
 def test_variance_mode_drops_dead_group_to_none():
-    # G=2；scores=[1,1]（全同死组）→ None；[2,1] 有区分 → 保留
+    # G=2；scores=[0,0]（全同死组）→ None；[1,0] 有区分 → 保留
     func = build_snr_reward_func(num_generations=2, mode="variance", min_var=1e-4)
     out = _call(func, [0.0, 0.0, 1.0, 0.0])
     assert out[:2] == [None, None]
-    assert out[2:] == [2.0, 1.0]
+    assert out[2:] == [1.0, 0.0]
 
 
 def test_snr_mode_batch_below_threshold_drops_all():
@@ -66,10 +64,10 @@ def test_snr_mode_batch_below_threshold_drops_all():
 def test_kept_groups_preserve_order_and_values():
     func = build_snr_reward_func(num_generations=3, mode="variance", min_var=1e-4)
     outcomes = [1.0, 0.0, 0.0, 0.5, 0.5, 0.5]
-    # 组0 scores=[2,0,1] 有方差保留；组1 scores=[0.5,0.5,0.5] 死组
+    # 组0 scores=[1,0,0] 有方差保留；组1 scores=[0.5,0.5,0.5] 死组
     comps = ["ACTION: A", "x", "ACTION: B", "y", "z", "w"]
     out = _call(func, outcomes, comps)
-    assert out[:3] == [2.0, 0.0, 1.0]
+    assert out[:3] == [1.0, 0.0, 0.0]
     assert out[3:] == [None, None, None]
 
 
@@ -87,10 +85,18 @@ def test_missing_environments_raises():
 
 def test_last_stats_recorded():
     func = build_snr_reward_func(num_generations=2, mode="variance", min_var=1e-4)
-    assert func.last_stats == {"n_groups": 0, "n_kept": 0, "batch_snr": 0.0}
+    assert func.last_stats == {
+        "n_groups": 0,
+        "n_kept": 0,
+        "batch_snr": 0.0,
+        "zero_variance_groups": 0,
+        "advantage_std": 0.0,
+    }
     _call(func, [1.0, 1.0, 1.0, 0.0])
     assert func.last_stats["n_groups"] == 2
     assert func.last_stats["n_kept"] == 1
+    assert func.last_stats["zero_variance_groups"] == 1
+    assert func.last_stats["advantage_std"] > 0.0
 
 
 def test_invalid_num_generations_rejected_at_build():
@@ -101,7 +107,7 @@ def test_invalid_num_generations_rejected_at_build():
 def test_yaml_bare_off_boolean_trap_normalized():
     """yaml 1.1 把裸 `off` 解析成 False：曾致训练期「未知 mode: False」。"""
     func = build_snr_reward_func(num_generations=2, mode=False)  # type: ignore[arg-type]
-    assert _call(func, [1.0, 0.0]) == [2.0, 1.0]  # 归一化为 off 直通
+    assert _call(func, [1.0, 0.0]) == [1.0, 0.0]  # 归一化为 off 直通
     with pytest.raises(ValueError, match="无法判断"):
         build_snr_reward_func(num_generations=2, mode=True)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="未知 snr_filter mode"):
@@ -132,4 +138,23 @@ def test_min_var_passthrough_non_default():
     assert _call(func_strict, [1.0, 0.0, 1.0, 0.0]) == [None] * 4
     # 反向：极小阈值时同样方差的组全保留
     func_loose = build_snr_reward_func(num_generations=2, mode="variance", min_var=1e-9)
-    assert _call(func_loose, [1.0, 0.0, 1.0, 0.0]) == [2.0, 1.0, 2.0, 1.0]
+    assert _call(func_loose, [1.0, 0.0, 1.0, 0.0]) == [1.0, 0.0, 1.0, 0.0]
+
+
+def test_reward_func_emits_filter_metrics_through_trl_hook():
+    logged: list[tuple[str, float]] = []
+    func = build_snr_reward_func(num_generations=2, mode="variance")
+    envs = [_FakeEnv(v) for v in (1.0, 0.0, 0.0, 0.0)]
+    func(
+        prompts=None,
+        completions=[""] * 4,
+        environments=envs,
+        log_metric=lambda name, value: logged.append((name, value)),
+    )
+    assert {name for name, _ in logged} == {
+        "snr/n_groups",
+        "snr/n_kept",
+        "snr/batch_snr",
+        "snr/zero_variance_groups",
+        "snr/advantage_std",
+    }

@@ -35,6 +35,129 @@ def set_seed(seed: int) -> None:
     random.seed(seed)
 
 
+def apply_cli_overrides(
+    config: dict,
+    seed: int | None = None,
+    run_id: str | None = None,
+    resume_from_checkpoint: str | Path | None = None,
+) -> dict:
+    updated = dict(config)
+    if seed is not None:
+        updated["seed"] = seed
+    if run_id is not None:
+        updated["run_id"] = run_id
+        updated["output_dir"] = str(Path(str(config["output_dir"])).parent / run_id)
+    if resume_from_checkpoint is not None:
+        updated["resume_from_checkpoint"] = str(resume_from_checkpoint)
+    return updated
+
+
+def validate_training_config(config: dict) -> None:
+    required = {
+        "model_name",
+        "output_dir",
+        "env",
+        "learning_rate",
+        "max_steps",
+        "per_device_train_batch_size",
+        "num_generations",
+        "generation_batch_size",
+        "max_completion_length",
+        "max_tool_calling_iterations",
+        "task_manifest",
+        "seed",
+    }
+    missing = sorted(required - set(config))
+    if missing:
+        raise ValueError(f"训练配置缺少字段: {missing}")
+    if config["env"] not in {"sokoban", "countdown"}:
+        raise ValueError(f"未知 env: {config['env']}")
+    generations = int(config["num_generations"])
+    batch = int(config["generation_batch_size"])
+    if generations < 1 or batch < 1 or batch % generations:
+        raise ValueError("generation_batch_size 必须为 num_generations 的正整数倍")
+    mode = normalize_mode(config.get("snr_filter", "off"))
+    if mode == "snr" and batch // generations < 4:
+        raise ValueError("snr_filter=snr 每批至少 4 个 group")
+    reward_mode = str(config.get("reward_mode", "outcome"))
+    if reward_mode in {"turn", "mixed"}:
+        raise ValueError(f"reward_mode={reward_mode!r} 已移除")
+    if reward_mode not in {"outcome", "outcome_plus_verified_progress"}:
+        raise ValueError(f"未知 reward_mode: {reward_mode}")
+    if int(config["max_tool_calling_iterations"]) < 1:
+        raise ValueError("max_tool_calling_iterations 必须 >=1")
+    if bool(config.get("use_vllm", False)):
+        raise ValueError("v1.0 正式配置固定 use_vllm: false")
+    manifest = Path(str(config["task_manifest"]))
+    if not manifest.is_file():
+        raise ValueError(f"task_manifest 不存在: {manifest}")
+
+
+def training_args_from_config(config: dict, smoke: bool) -> dict[str, object]:
+    validate_training_config(config)
+    return {
+        "output_dir": config["output_dir"],
+        "learning_rate": float(config["learning_rate"]),
+        "per_device_train_batch_size": int(config["per_device_train_batch_size"]),
+        "num_generations": int(config["num_generations"]),
+        "generation_batch_size": int(config["generation_batch_size"]),
+        "max_completion_length": int(config["max_completion_length"]),
+        "max_tool_calling_iterations": int(config["max_tool_calling_iterations"]),
+        "max_model_length": int(config.get("max_model_length", 2048)),
+        "temperature": float(config["temperature"]),
+        "max_steps": 20 if smoke else int(config["max_steps"]),
+        "logging_steps": int(config.get("logging_steps", 1)),
+        "save_strategy": "steps",
+        "save_steps": int(config.get("save_steps", 100)),
+        "save_total_limit": int(config.get("save_total_limit", 3)),
+        "report_to": config.get("report_to", "none"),
+        "seed": int(config["seed"]),
+        "bf16": True,
+        "gradient_checkpointing": True,
+        "use_vllm": False,
+        "remove_unused_columns": False,
+        "log_completions": True,
+    }
+
+
+def training_rows_from_manifest(path: str | Path, split: str) -> list[dict[str, object]]:
+    from agentrl.envs.tasks import CountdownTask, SokobanTask, load_task_manifest
+    from agentrl.envs.tool_env import COUNTDOWN_INSTRUCTION, SOKOBAN_INSTRUCTION
+
+    if split not in {"train", "validation", "test"}:
+        raise ValueError(f"未知 split: {split}")
+    rows: list[dict[str, object]] = []
+    for task in load_task_manifest(path):
+        if task.split != split:
+            continue
+        common: dict[str, object] = {
+            "task_id": task.task_id,
+            "difficulty": task.difficulty,
+            "optimal_depth": task.optimal_depth,
+            "split": task.split,
+        }
+        if isinstance(task, CountdownTask):
+            rows.append(
+                {
+                    "prompt": [{"role": "user", "content": COUNTDOWN_INSTRUCTION}],
+                    "numbers": list(task.numbers),
+                    "target": task.target,
+                    **common,
+                }
+            )
+        elif isinstance(task, SokobanTask):
+            rows.append(
+                {
+                    "prompt": [{"role": "user", "content": SOKOBAN_INSTRUCTION}],
+                    "layout": list(task.layout),
+                    **common,
+                }
+            )
+    if not rows:
+        raise ValueError(f"manifest 中没有 split={split!r} 的任务")
+    return rows
+
+
 def write_metrics_csv(log_history: list[dict], path: str | Path) -> None:
     """本地 CSV 落盘（wandb 免费 tier 的离线备份，双写口径）。
 
@@ -69,52 +192,25 @@ def reward_func_from_config(config: dict):
 
 def build_trainer(config: dict, smoke: bool):
     """构造 TRL GRPOTrainer + PEFT LoRA。仅在装有 GPU 依赖的环境可调用。"""
-    import torch
+    from datasets import Dataset
     from env_adapter import CountdownTRLAdapter, SokobanTRLAdapter
     from peft import LoraConfig
-    from transformers import AutoTokenizer
     from trl import GRPOConfig, GRPOTrainer
-
-    from agentrl.envs.compact_env import ObservationCompressionWrapper
-    from agentrl.envs.sokoban_mini import SokobanMini
 
     env_name = config.get("env", "sokoban")
 
     def environment_factory() -> SokobanTRLAdapter | CountdownTRLAdapter:
         if env_name == "countdown":
-            # countdown 任务由适配层自采样（可解任务分布），wrapper 不适用其内部状态
             return CountdownTRLAdapter(
                 reward_mode=config.get("reward_mode", "outcome"),
-                seed=int(config["seed"]),
-                sample_tasks=bool(config.get("sample_tasks", True)),
+                progress_weight=float(config.get("progress_weight", 0.2)),
             )
-        raw = SokobanMini(verbose_obs=True)
         return SokobanTRLAdapter(
-            env=ObservationCompressionWrapper(
-                raw,
-                mode=config.get("compress_mode", "off"),
-                budget_tokens=int(config.get("budget_tokens", 48)),
-            )
+            compress_mode=config.get("compress_mode", "off"),
+            budget_tokens=int(config.get("budget_tokens", 48)),
         )
 
-    max_steps = 100 if smoke else int(config["max_steps"])
-    training_args = GRPOConfig(
-        output_dir=config["output_dir"],
-        learning_rate=float(config["learning_rate"]),
-        per_device_train_batch_size=int(config["per_device_train_batch_size"]),
-        num_generations=int(config["num_generations"]),
-        max_completion_length=int(config["max_completion_length"]),
-        max_prompt_length=int(config["max_prompt_length"]),
-        temperature=float(config["temperature"]),
-        max_steps=max_steps,
-        logging_steps=int(config.get("logging_steps", 1)),
-        save_strategy="no" if smoke else "steps",
-        report_to=config.get("report_to", "none"),
-        seed=int(config["seed"]),
-        bf16=True,
-        gradient_checkpointing=True,
-        use_vllm=bool(config.get("use_vllm", False)),
-    )
+    training_args = GRPOConfig(**training_args_from_config(config, smoke=smoke))
     peft_config = None
     if config.get("use_peft", True):
         peft_config = LoraConfig(
@@ -124,13 +220,14 @@ def build_trainer(config: dict, smoke: bool):
             target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],
             task_type="CAUSAL_LM",
         )
-    tokenizer = AutoTokenizer.from_pretrained(config["model_name"])
-    del tokenizer, torch  # 仅验证环境可用性；trainer 自行加载模型
-    # P1-4：单列合成 reward func（outcome+格式分），snr_filter != off 时按组过滤死组。
     reward_func = reward_func_from_config(config)
+    rows = training_rows_from_manifest(
+        config["task_manifest"], split=str(config.get("task_split", "train"))
+    )
     return GRPOTrainer(
         model=config["model_name"],
         args=training_args,
+        train_dataset=Dataset.from_list(rows),
         reward_funcs=[reward_func],
         environment_factory=environment_factory,
         peft_config=peft_config,
@@ -143,21 +240,45 @@ def main() -> int:
         "--config",
         default=str(Path(__file__).parent / "configs/sokoban_grpo.yaml"),
     )
-    parser.add_argument("--smoke", action="store_true", help="≤100 step 冒烟：先验梯度流动")
+    parser.add_argument("--smoke", action="store_true", help="20 step 冒烟：先验梯度流动")
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--run-id")
+    parser.add_argument("--resume-from-checkpoint")
+    parser.add_argument("--validate-only", action="store_true", help="只做 CPU 配置/任务预检")
     args = parser.parse_args()
 
-    config = load_config(args.config)
+    config = apply_cli_overrides(
+        load_config(args.config),
+        seed=args.seed,
+        run_id=args.run_id,
+        resume_from_checkpoint=args.resume_from_checkpoint,
+    )
+    try:
+        validate_training_config(config)
+        training_rows_from_manifest(
+            config["task_manifest"], split=str(config.get("task_split", "train"))
+        )
+    except (OSError, ValueError) as error:
+        print(f"[agentrl] 配置预检失败：{error}")
+        return 2
+    if args.validate_only:
+        print("[agentrl] 配置与任务 manifest 预检通过（未加载模型）")
+        return 0
     set_seed(int(config["seed"]))
 
     try:
+        import datasets  # noqa: F401
+        import jmespath  # noqa: F401
+        import peft  # noqa: F401
         import torch  # noqa: F401
+        import transformers  # noqa: F401
         import trl  # noqa: F401
     except ImportError as e:
         print(f"[agentrl] 缺少训练依赖（{e}）。GPU 路径需安装 trl/peft/transformers/vllm。")
         return 1
 
     trainer = build_trainer(config, smoke=args.smoke)
-    trainer.train()
+    trainer.train(resume_from_checkpoint=config.get("resume_from_checkpoint"))
     metrics_name = "metrics_smoke.csv" if args.smoke else "metrics.csv"
     metrics_path = Path(config["output_dir"]) / metrics_name
     write_metrics_csv(trainer.state.log_history, metrics_path)

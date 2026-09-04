@@ -2,18 +2,22 @@
 model_name: Qwen/Qwen2.5-0.5B-Instruct
 output_dir: runs/countdown_grpo_s0
 env: countdown                 # sokoban | countdown
+task_manifest: data/tasks/v1/countdown.jsonl
+task_split: train
 
-# reward 消融开关：outcome | turn | mixed（Phase C 三臂）
+# reward 消融开关：outcome | outcome_plus_verified_progress（Phase C 两臂）
 reward_mode: outcome
-sample_tasks: true             # 自采样可解任务分布（随机表达式反推）
+progress_weight: 0.2
 
 # 优化
 learning_rate: 1.0e-4
 max_steps: 1500
 per_device_train_batch_size: 8
 num_generations: 8
-max_prompt_length: 512
+generation_batch_size: 32
 max_completion_length: 32
+max_tool_calling_iterations: 6
+max_model_length: 2048
 temperature: 1.0
 logging_steps: 5
 
@@ -21,7 +25,7 @@ use_peft: true
 lora_r: 16
 lora_alpha: 32
 lora_dropout: 0.05
-use_vllm: true
+use_vllm: false
 
 # P1-4 SNR 组过滤（Phase E on/off 消融开关）：off | variance | snr
 snr_filter: "off"

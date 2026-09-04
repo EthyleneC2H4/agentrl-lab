@@ -9,12 +9,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
 import httpx
+
+from .types import AssistantMessage, ToolCall
 
 DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
 DEFAULT_MODEL = "nvidia/llama-3.3-nemotron-super-49b-v1"
@@ -112,12 +115,29 @@ class ChatProvider:
 
     def complete(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, object]],
         temperature: float = 0.7,
         max_tokens: int = 64,
         seed: int | None = None,
     ) -> str:
         """一次 chat completion（含自动退避重试），返回首条回复文本；耗尽抛 ProviderError。"""
+        message = self.complete_message(
+            messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            seed=seed,
+        )
+        return message.content or ""
+
+    def complete_message(
+        self,
+        messages: list[dict[str, object]],
+        tools: list[dict[str, object]] | None = None,
+        temperature: float = 0.7,
+        max_tokens: int = 64,
+        seed: int | None = None,
+    ) -> AssistantMessage:
+        """返回结构化 assistant 消息；tool arguments 必须是 JSON object。"""
         if not self.available:
             raise ProviderError("未配置 API key：请设置 AGENTRL_LLM_API_KEY")
         payload: dict[str, object] = {
@@ -128,6 +148,8 @@ class ChatProvider:
         }
         if seed is not None:
             payload["seed"] = seed
+        if tools:
+            payload["tools"] = tools
         headers = {
             "Authorization": f"Bearer {self.config.api_key}",
             "Content-Type": "application/json",
@@ -164,7 +186,33 @@ class ChatProvider:
                 raise ProviderError(f"HTTP {resp.status_code}: {resp.text[:200]}")
             try:
                 body = resp.json()
-                return str(body["choices"][0]["message"]["content"])
-            except (ValueError, KeyError, IndexError) as e:
+                raw_message = body["choices"][0]["message"]
+                content = raw_message.get("content")
+                raw_calls = raw_message.get("tool_calls") or []
+                calls: list[ToolCall] = []
+                for raw_call in raw_calls:
+                    function = raw_call["function"]
+                    arguments = function.get("arguments", {})
+                    if isinstance(arguments, str):
+                        try:
+                            arguments = json.loads(arguments)
+                        except (json.JSONDecodeError, TypeError) as error:
+                            raise ProviderError(f"tool arguments 不是合法 JSON: {error}") from error
+                    if not isinstance(arguments, dict):
+                        raise ProviderError("tool arguments 必须是 JSON object")
+                    calls.append(
+                        ToolCall(
+                            id=str(raw_call["id"]),
+                            name=str(function["name"]),
+                            arguments=arguments,
+                        )
+                    )
+                return AssistantMessage(
+                    content=None if content is None else str(content),
+                    tool_calls=tuple(calls),
+                )
+            except ProviderError:
+                raise
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
                 raise ProviderError(f"响应格式异常: {e}") from e
         raise AssertionError("unreachable")

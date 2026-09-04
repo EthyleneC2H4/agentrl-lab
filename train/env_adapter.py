@@ -1,184 +1,141 @@
-"""envs.base.Env → TRL environment_factory 适配层（Phase B 本地预备）。
+"""共享工具环境到 TRL ``environment_factory`` 的薄适配层。
 
-TRL 约定（GRPOTrainer environment_factory，transformers>=5.2.0）：
-- 环境类公开方法自动注册为模型可调用的工具（需类型注解 + Google 风格 docstring）；
-- `reset()` 在每次 rollout 开始时调用，返回字符串则追加到最后一条 user 消息；
-- 名为 `get_reward()` 的方法会被自动包装成独立奖励列（多列求和合成）。
-
-P1-4 定案（见 train/README「SNR 过滤接线方案」）：奖励方法命名为
-`_outcome_reward`（下划线私有）——既避开 `get_reward` 自动包装产生第二奖励列
-（多列并存时组过滤返回 None 无效），又避开公开方法被注册为模型可调用工具。
-outcome 由 train/snr_reward.build_snr_reward_func 构造的单列 reward func 读取。
-
-本模块只依赖 agentrl 本体与标准库，可离线单测；trl/torch 仅在训练脚本中延迟导入。
+训练任务来自外部 manifest dataset；同一 dataset 行会被 GRPO 的 G 个 rollout
+重复使用，因此 ``reset(**row)`` 可保证组内初始状态一致。模块本身无 torch/trl 依赖。
 """
 
 from __future__ import annotations
 
-import random
+import json
+import re
+from collections.abc import Sequence
 
 from agentrl.envs.base import Env
+from agentrl.envs.compact_env import ObservationCompressionWrapper
 from agentrl.envs.countdown import OPS, Countdown
 from agentrl.envs.sokoban_mini import SOLUTION, SokobanMini
-
-SOKOBAN_INSTRUCTION = (
-    "You control a warehouse robot on a 6x6 grid. "
-    "Push the box ($) onto the target (*) by calling move with one of U/D/L/R."
-)
-
-COUNTDOWN_INSTRUCTION = (
-    "Combine the numbers with + - * // (integer division) to reach the target. "
-    "Call combine(i, op, j) to merge numbers[i] and numbers[j]."
-)
+from agentrl.envs.tool_env import CountdownToolEnvironment, SokobanToolEnvironment
 
 
-class SokobanTRLAdapter:
-    """Sokoban-mini 的 TRL 环境适配：move 为工具，_outcome_reward 出 outcome。"""
-
-    def __init__(self, env: Env | None = None) -> None:
-        self.env: Env = env if env is not None else SokobanMini(verbose_obs=True)
-        self._last_reward = 0.0
-        self._done = False
-
-    def reset(self, **kwargs) -> str:
-        """rollout 开始：重置环境并返回任务指令（追加到 user 消息）。"""
-        del kwargs
-        self.env.reset()
-        self._last_reward = 0.0
-        self._done = False
-        return SOKOBAN_INSTRUCTION
-
-    def _outcome_reward(self) -> float:
-        """outcome 奖励：解出 +1，其余 0（稀疏口径；下划线=不参与 TRL 自动包装）。"""
-        return self._last_reward
-
-    def move(self, action: str) -> str:
-        """
-        Move the robot one cell in the given direction.
-
-        Args:
-            action: Direction to move, one of "U", "D", "L", "R".
-
-        Returns:
-            The new grid observation after the move.
-        """
-        if self._done:
-            return "Episode finished. No further moves are counted."
-        try:
-            result = self.env.step(action)
-        except ValueError as e:
-            return f"Invalid action. {e}"
-        self._last_reward = result.reward
-        self._done = result.done or bool(result.info.get("truncated", False))
-        return result.obs
-
-
-class CountdownTRLAdapter:
-    """Countdown 的 TRL 环境适配：combine 为工具，_outcome_reward 出 outcome。
-
-    reward_mode（Phase C 消融开关）：
-    - outcome ：仅终局解出 +1（稀疏）
-    - turn    ：过程信号 = 合法动作比例（可验证过程的 mini 代理）
-    - mixed   ：outcome + λ·turn 均值
-    """
+class SokobanTRLAdapter(SokobanToolEnvironment):
+    """TRL 环境：dataset prompt 给指令，reset 返回并追加初始网格。"""
 
     def __init__(
         self,
-        numbers: list[int] | None = None,
-        target: int = 24,
-        reward_mode: str = "outcome",
-        lam: float = 0.3,
-        seed: int = 0,
-        sample_tasks: bool = False,
+        env: Env | None = None,
+        compress_mode: str = "off",
+        budget_tokens: int = 48,
     ) -> None:
-        if numbers is None:
-            numbers, target = [8, 4, 2], 16
-        self.env: Countdown = Countdown(numbers, target)
-        self.reward_mode = reward_mode
-        self.lam = lam
-        self._rng = random.Random(seed)
-        self.sample_tasks = sample_tasks  # True 时每次 reset 自采样可解任务
-        self._legal_moves = 0
-        self._total_moves = 0
-        self._last_reward = 0.0
-        self._done = False
+        super().__init__(env=env)
+        self.compress_mode = "off" if compress_mode is False else str(compress_mode)
+        self.budget_tokens = budget_tokens
+        self.task_id: str | None = None
+        self.difficulty: str | None = None
+        self.split: str | None = None
 
-    def _sample_task(self) -> tuple[list[int], int]:
-        """生成可解任务：从「两步可重构」的表达式集合中反推 (数字, 目标)。"""
-        a, b, c = (self._rng.randint(1, 9) for _ in range(3))
-        options = [a + b + c]
-        if a > b:
-            options.append((a - b) * c)
-        if (a * b) % c == 0:
-            options.append(a * b // c)
-            if a * b - c > 0:
-                options.append(a * b - c)
-        return [a, b, c], self._rng.choice(options)
+    def reset(
+        self,
+        layout: Sequence[str] | None = None,
+        task_id: str | None = None,
+        difficulty: str | None = None,
+        split: str | None = None,
+        **kwargs,
+    ) -> str:
+        """从 dataset 行载入关卡并返回初始观测。"""
+        seed = kwargs.pop("seed", None)
+        if layout is not None:
+            raw = SokobanMini(verbose_obs=True, layout=layout)
+            self.env = (
+                raw
+                if self.compress_mode == "off"
+                else ObservationCompressionWrapper(
+                    raw, mode=self.compress_mode, budget_tokens=self.budget_tokens
+                )
+            )
+        self.task_id = task_id
+        self.difficulty = difficulty
+        self.split = split
+        return super().reset(seed=seed, **kwargs)
 
-    def reset(self, **kwargs) -> str:
-        """rollout 开始：重置环境并返回任务指令。"""
-        del kwargs
-        if self.sample_tasks:
-            numbers, target = self._sample_task()
-            self.env = Countdown(numbers, target)
-        obs = self.env.reset()
-        self._legal_moves = 0
-        self._total_moves = 0
-        self._last_reward = 0.0
-        self._done = False
-        return f"{COUNTDOWN_INSTRUCTION}\n{obs}"
 
-    def _outcome_reward(self) -> float:
-        """outcome 奖励，按 reward_mode 三档输出（下划线=不参与 TRL 自动包装）。"""
-        solved_reward = self._last_reward
-        turn_ratio = self._legal_moves / self._total_moves if self._total_moves else 0.0
-        if self.reward_mode == "outcome":
-            return solved_reward
-        if self.reward_mode == "turn":
-            return turn_ratio
-        return solved_reward + self.lam * turn_ratio
+class CountdownTRLAdapter(CountdownToolEnvironment):
+    """TRL 环境：reset 接收 manifest 的 numbers/target，禁止自行随机采样。"""
 
-    def combine(self, i: int, op: str, j: int) -> str:
-        """
-        Combine two remaining numbers with an arithmetic operation.
+    def __init__(
+        self,
+        numbers: list[int] | tuple[int, ...] | None = None,
+        target: int = 16,
+        reward_mode: str = "outcome",
+        progress_weight: float = 0.2,
+    ) -> None:
+        super().__init__(
+            numbers=numbers or [8, 4, 2],
+            target=target,
+            reward_mode=reward_mode,
+            progress_weight=progress_weight,
+        )
+        self.task_id: str | None = None
+        self.difficulty: str | None = None
+        self.split: str | None = None
 
-        Args:
-            i: Index of the first number.
-            op: One of "+", "-", "*", "//".
-            j: Index of the second number.
-
-        Returns:
-            The observation listing remaining numbers and the step count.
-        """
-        if self._done:
-            return "Episode finished. No further combines are counted."
-        result = self.env.step(f"{i} {op} {j}")
-        self._total_moves += 1
-        if result.info.get("legal"):
-            self._legal_moves += 1
-        self._last_reward = result.reward
-        self._done = result.done
-        note = "" if result.info.get("legal") else "\nILLEGAL move (episode ended)."
-        return result.obs + note
+    def reset(
+        self,
+        numbers: Sequence[int] | None = None,
+        target: int | None = None,
+        task_id: str | None = None,
+        difficulty: str | None = None,
+        split: str | None = None,
+        **kwargs,
+    ) -> str:
+        """从 dataset 行载入任务并返回初始数字状态。"""
+        seed = kwargs.pop("seed", None)
+        if numbers is not None or target is not None:
+            next_numbers = list(numbers) if numbers is not None else self.env.initial_numbers
+            next_target = int(target) if target is not None else self.env.target
+            self.env = Countdown(next_numbers, next_target)
+        self.task_id = task_id
+        self.difficulty = difficulty
+        self.split = split
+        return super().reset(seed=seed, **kwargs)
 
 
 def sokoban_reference_actions() -> list[str]:
-    """参考解（turn-level reward / 消融对照用）。"""
     return list(SOLUTION)
 
 
 def countdown_legal_ops() -> tuple[str, ...]:
-    """合法算子集合。"""
     return OPS
 
 
+_ACTION_PATTERN = re.compile(r"ACTION\s*[:：]\s*\S+")
+
+
 def format_action_reward(completions, **kwargs) -> list[float]:
-    """辅助格式奖励分量：回复含 `ACTION: <token>` 记 1，否则 0。
+    """格式合规诊断：兼容旧 ACTION 文本与正式 structured tool calls。
 
-    P1-4 起不再作为独立奖励列传给 GRPOTrainer（多列并存会使组过滤失效），
-    改由 train/snr_reward.build_snr_reward_func 与 outcome 合成为单列。
+    本函数不再传入 ``reward_funcs``，返回值仅供离线合规率与 smoke 使用。
     """
-    import re
+    del kwargs
+    return [1.0 if _has_action(completion) else 0.0 for completion in completions]
 
-    pattern = re.compile(r"ACTION\s*[:：]\s*\S+")
-    return [1.0 if pattern.search(str(c)) else 0.0 for c in completions]
+
+def _has_action(completion: object) -> bool:
+    if isinstance(completion, str):
+        return bool(_ACTION_PATTERN.search(completion))
+    if isinstance(completion, list):
+        return any(_has_action(item) for item in completion)
+    if not isinstance(completion, dict):
+        return False
+    calls = completion.get("tool_calls")
+    if not isinstance(calls, list) or len(calls) != 1:
+        return False
+    function = calls[0].get("function") if isinstance(calls[0], dict) else None
+    if not isinstance(function, dict) or function.get("name") not in {"move", "combine"}:
+        return False
+    arguments = function.get("arguments", {})
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except json.JSONDecodeError:
+            return False
+    return isinstance(arguments, dict)

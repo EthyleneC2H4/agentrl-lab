@@ -13,12 +13,13 @@ def test_plan_runs_covers_modes_x_seeds(tmp_path):
     assert len(plans) == len(REWARD_MODES) * 2
     names = [n for n, _ in plans]
     assert names[0] == "countdown_outcome_s0"
-    assert "countdown_mixed_s1" in names
+    assert "countdown_outcome_plus_verified_progress_s1" in names
     # 派生配置互不污染
     by_name = dict(plans)
-    assert by_name["countdown_turn_s1"]["reward_mode"] == "turn"
-    assert by_name["countdown_turn_s1"]["seed"] == 1
-    assert by_name["countdown_turn_s1"]["output_dir"].endswith("countdown_turn_s1")
+    shaped = by_name["countdown_outcome_plus_verified_progress_s1"]
+    assert shaped["reward_mode"] == "outcome_plus_verified_progress"
+    assert shaped["seed"] == 1
+    assert shaped["output_dir"].endswith("countdown_outcome_plus_verified_progress_s1")
 
 
 def test_write_config_roundtrip(tmp_path):

@@ -9,7 +9,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "train"))
 
-from grpo_l1a import load_config, reward_func_from_config  # noqa: E402
+import pytest
+from grpo_l1a import (  # noqa: E402
+    apply_cli_overrides,
+    load_config,
+    reward_func_from_config,
+    training_args_from_config,
+    training_rows_from_manifest,
+    validate_training_config,
+)
 
 CONFIGS = Path(__file__).parents[1] / "train" / "configs"
 
@@ -21,6 +29,9 @@ class _FakeEnv:
         self._outcome = outcome
 
     def _outcome_reward(self) -> float:
+        return self._outcome
+
+    def _training_reward(self) -> float:
         return self._outcome
 
 
@@ -39,7 +50,7 @@ def test_yaml_default_off_wiring_passthrough():
         completions=["ACTION: R"] * int(cfg["num_generations"]),
         environments=[_FakeEnv(1.0)] * int(cfg["num_generations"]),
     )
-    assert out == [2.0] * len(out)  # outcome 1.0 + 格式分 1.0
+    assert out == [1.0] * len(out)  # 格式仅诊断，不再加入训练奖励
     assert all(v is not None for v in out)
 
 
@@ -53,3 +64,50 @@ def test_yaml_switch_to_variance_filters_dead_groups():
     envs = [_FakeEnv(1.0), _FakeEnv(0.0), _FakeEnv(1.0), _FakeEnv(0.0)]
     out = func(prompts=None, completions=["ACTION: R"] * 4, environments=envs)
     assert out == [None, None, None, None]
+
+
+def test_training_args_use_supported_v110_contract():
+    cfg = load_config(CONFIGS / "sokoban_grpo.yaml")
+    args = training_args_from_config(cfg, smoke=False)
+    assert "max_prompt_length" not in args
+    assert args["generation_batch_size"] == 32
+    assert args["num_generations"] == 8
+    assert args["max_tool_calling_iterations"] == 32
+    assert args["use_vllm"] is False
+    assert training_args_from_config(cfg, smoke=True)["max_steps"] == 20
+
+
+def test_training_config_preflight_requires_four_groups_for_snr():
+    cfg = load_config(CONFIGS / "countdown_grpo.yaml")
+    cfg.update(snr_filter="snr", generation_batch_size=16, num_generations=8)
+    with pytest.raises(ValueError, match="至少 4 个 group"):
+        validate_training_config(cfg)
+    cfg["generation_batch_size"] = 32
+    validate_training_config(cfg)
+
+
+def test_training_config_rejects_legacy_reward_mode():
+    cfg = load_config(CONFIGS / "countdown_grpo.yaml")
+    cfg["reward_mode"] = "mixed"
+    with pytest.raises(ValueError, match="已移除"):
+        validate_training_config(cfg)
+
+
+def test_training_rows_only_read_requested_manifest_split():
+    manifest = Path(__file__).parents[1] / "data/tasks/v1/countdown.jsonl"
+    rows = training_rows_from_manifest(manifest, split="train")
+    assert len(rows) == 3_000
+    assert all(row["split"] == "train" for row in rows)
+    assert all(row["prompt"][0]["role"] == "user" for row in rows)
+    assert {len(row["numbers"]) for row in rows} == {4, 5, 6}
+
+
+def test_cli_overrides_seed_run_id_and_resume_without_mutating_input(tmp_path):
+    cfg = load_config(CONFIGS / "sokoban_grpo.yaml")
+    updated = apply_cli_overrides(
+        cfg, seed=2, run_id="sokoban-outcome-s2", resume_from_checkpoint=tmp_path
+    )
+    assert cfg["seed"] == 0
+    assert updated["seed"] == 2
+    assert updated["run_id"] == "sokoban-outcome-s2"
+    assert updated["resume_from_checkpoint"] == str(tmp_path)

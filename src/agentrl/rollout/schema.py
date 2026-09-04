@@ -15,16 +15,31 @@ class Transition(BaseModel):
     reward: float
     done: bool
     tokens: int = 0
+    tool_name: str | None = None
+    tool_arguments: dict[str, object] = Field(default_factory=dict)
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    valid_action: bool | None = None
 
 
 class Trajectory(BaseModel):
     """一条完整轨迹。metadata 可携带 env 配置、压缩档位、策略版本等。"""
 
+    schema_version: int = 2
     env_name: str
+    task_id: str | None = None
+    difficulty: str | None = None
+    split: str | None = None
     seed: int | None = None
     transitions: list[Transition] = Field(default_factory=list)
     total_reward: float = 0.0
     total_obs_tokens: int = 0
+    messages: list[dict[str, object]] = Field(default_factory=list)
+    model_revision: str | None = None
+    tokenizer_revision: str | None = None
+    config_hash: str | None = None
+    git_sha: str | None = None
+    infrastructure_error: str | None = None
     metadata: dict[str, object] = Field(default_factory=dict)
 
     def actions(self) -> list[str]:
