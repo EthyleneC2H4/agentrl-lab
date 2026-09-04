@@ -137,10 +137,13 @@ def demo(
     trajs_all = []
     llm_policies: list[LLMPolicy] = []
     for g in range(2):
-        pol = _pick_policy(policy, seed=g)
-        if isinstance(pol, LLMPolicy):
-            llm_policies.append(pol)
-        trajs = collect_group(SokobanMini, pol, size=cfg.group_size)
+        def policy_factory(group_seed: int = g):
+            pol = _pick_policy(policy, seed=group_seed)
+            if isinstance(pol, LLMPolicy):
+                llm_policies.append(pol)
+            return pol
+
+        trajs = collect_group(SokobanMini, policy_factory, size=cfg.group_size)
         groups_rewards.append([t.total_reward for t in trajs])
         trajs_all.extend(trajs)
     diag = grpo_diagnostics(groups_rewards, cfg)

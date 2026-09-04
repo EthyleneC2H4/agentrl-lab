@@ -14,7 +14,9 @@ from ..envs.base import Env
 from .schema import Trajectory, Transition
 
 
-def collect_trajectory(env: Env, policy, seed: int | None = None) -> Trajectory:
+def collect_trajectory(
+    env: Env, policy, seed: int | None = None, max_steps: int = 200
+) -> Trajectory:
     """跑一条轨迹直到 done/truncated。policy(obs)->action。
 
     逐步 env info 快照存入 metadata["step_infos"]，供失败模式聚类等
@@ -23,11 +25,14 @@ def collect_trajectory(env: Env, policy, seed: int | None = None) -> Trajectory:
     metadata["llm_abandoned_flags"]——兜底动作非策略真实输出，
     失败聚类须把它们与真实尝试区分开。
     """
+    if max_steps < 1:
+        raise ValueError(f"max_steps 必须 >=1（当前 {max_steps}）")
     obs = env.reset(seed=seed)
     traj = Trajectory(env_name=getattr(env, "name", type(env).__name__), seed=seed)
     done = False
     steps = 0
-    while not done and steps < 200:
+    last_info: dict[str, object] = {}
+    while not done and steps < max_steps:
         action = policy(obs)
         result = env.step(action)
         tokens = len(obs.split())
@@ -42,18 +47,31 @@ def collect_trajectory(env: Env, policy, seed: int | None = None) -> Trajectory:
         traj.total_reward += result.reward
         traj.total_obs_tokens += tokens
         traj.metadata.setdefault("step_infos", []).append(dict(result.info))
+        last_info = dict(result.info)
         done = result.done or bool(result.info.get("truncated", False))
         obs = result.obs
         steps += 1
     traj.metadata["steps"] = steps
-    if result.info.get("solved"):
+    if last_info.get("solved"):
         traj.metadata["solved"] = True
+    if done:
+        traj.metadata["terminal_reason"] = (
+            "env_truncated" if last_info.get("truncated") else "done"
+        )
+    else:
+        traj.metadata["truncated"] = True
+        traj.metadata["terminal_reason"] = "worker_limit"
     return traj
 
 
-def collect_group(env_factory, policy, size: int, seed_base: int = 0) -> list[Trajectory]:
-    """采一个 group 的 G 条轨迹。env_factory() 返回重置后的新环境。"""
-    return [collect_trajectory(env_factory(), policy, seed=seed_base + i) for i in range(size)]
+def collect_group(env_factory, policy_factory, size: int, seed_base: int = 0) -> list[Trajectory]:
+    """采一个 group；每条轨迹分别创建环境与策略，隔离两类可变状态。"""
+    if size < 1:
+        raise ValueError(f"size 必须 >=1（当前 {size}）")
+    return [
+        collect_trajectory(env_factory(), policy_factory(), seed=seed_base + i)
+        for i in range(size)
+    ]
 
 
 def scripted_policy(sequence: list[str]) -> Callable[[str], str]:

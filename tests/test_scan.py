@@ -71,6 +71,8 @@ def test_scan_invalid_inputs_raise(tmp_path: Path):
         run_scan("sokoban", ["structured"], 48, 1, [0], policy_kind="llm", out_dir=tmp_path)
     with pytest.raises(ValueError, match="参考解脚本策略"):
         run_scan("countdown", ["structured"], 48, 1, [0], policy_kind="scripted")
+    with pytest.raises(ValueError, match="未知 policy"):
+        run_scan("sokoban", ["structured"], 48, 1, [0], policy_kind="mystery")
 
 
 def test_scan_preflight_rejects_nonpositive_budget(tmp_path: Path):

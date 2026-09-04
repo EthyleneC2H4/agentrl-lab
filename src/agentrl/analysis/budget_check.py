@@ -28,8 +28,11 @@ def check_same_budget(
             "max_diff": 0.0,
             "eps": eps,
             "violations": [],
+            "length_mismatches": {},
         }
-    num_steps = min(len(step_tokens_by_arm[a]) for a in arms)
+    lengths = {a: len(step_tokens_by_arm[a]) for a in arms}
+    length_mismatches = lengths if len(set(lengths.values())) > 1 else {}
+    num_steps = min(lengths.values())
     max_diff = 0.0
     for step in range(num_steps):
         for a, b in combinations(arms, 2):
@@ -38,10 +41,11 @@ def check_same_budget(
             if diff > eps:
                 violations.append((a, b, step, diff))
     return {
-        "ok": not violations,
+        "ok": not violations and not length_mismatches,
         "arms_checked": arms,
         "num_steps": num_steps,
         "max_diff": round(max_diff, 6),
         "eps": eps,
         "violations": violations[:50],
+        "length_mismatches": length_mismatches,
     }

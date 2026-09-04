@@ -1,3 +1,5 @@
+import pytest
+
 from agentrl.training.filtering import (
     filter_by_snr,
     group_keep_mask,
@@ -33,10 +35,38 @@ def test_diagnostics_counts_zero_groups():
     assert diag["zero_gradient_ratio"] == 0.5
 
 
+def test_diagnostics_rejects_empty_reward_group():
+    """空内组不能进入 max()/方差计算并以原生异常崩溃。"""
+    with pytest.raises(ValueError, match="空 reward group"):
+        grpo_diagnostics([[]], GRPOConfig(group_size=1))
+
+
+def test_diagnostics_rejects_group_size_mismatch():
+    """配置 G 与实际 group 长度不一致时必须启动即失败。"""
+    with pytest.raises(ValueError, match="group_size=3"):
+        grpo_diagnostics([[0.0, 1.0]], GRPOConfig(group_size=3))
+
+
+def test_diagnostics_uses_configured_min_group_variance():
+    diag = grpo_diagnostics(
+        [[0.0, 0.001], [0.0, 1.0]],
+        GRPOConfig(group_size=2, min_group_var=1e-4),
+    )
+    assert diag["zero_gradient_groups"] == 1
+
+
 def test_variance_threshold_keeps_discriminative_groups():
     groups = [[1.0, 1.0, 1.0], [0.0, 1.0, 0.0]]
     kept = variance_threshold_filter(groups, min_var=1e-4)
     assert kept == [1]
+
+
+def test_filters_reject_empty_inner_group():
+    """空 batch 合法，但空 inner group 是分组损坏而不是零信号。"""
+    with pytest.raises(ValueError, match="空 reward group"):
+        variance_threshold_filter([[1.0, 0.0], []])
+    with pytest.raises(ValueError, match="空 reward group"):
+        snr([[1.0, 0.0], []])
 
 
 def test_snr_mode_respects_min_var():
@@ -110,8 +140,6 @@ def test_group_keep_mask_empty_batch():
 
 
 def test_group_keep_mask_unknown_mode_raises():
-    import pytest
-
     with pytest.raises(ValueError, match="mode"):
         group_keep_mask([[1.0]], mode="nope")
 

@@ -3,8 +3,16 @@ import httpx
 from agentrl.envs.countdown import Countdown
 from agentrl.envs.sokoban_mini import SokobanMini
 from agentrl.llm.provider import ChatProvider, ProviderConfig
-from agentrl.rollout.policy import LLMPolicy, Policy, RandomPolicy, ScriptedPolicy, parse_action
-from agentrl.rollout.worker import collect_trajectory
+from agentrl.rollout.policy import (
+    LLMPolicy,
+    Policy,
+    RandomPolicy,
+    ScriptedPolicy,
+    parse_action,
+    parse_countdown_action,
+    scripted_sokoban_policy,
+)
+from agentrl.rollout.worker import collect_group, collect_trajectory
 
 LEGAL = ["U", "D", "L", "R"]
 
@@ -75,6 +83,7 @@ def test_llm_policy_survives_provider_error():
     )
     assert pol("obs") == "D"
     assert pol.n_abandoned == 1
+    assert pol.n_calls == 3  # 策略层实际发起三次 provider 请求
     # 双层重试全链路钉住：策略层 3 次尝试 × provider 层 3 次 HTTP，
     # 每轮退避 [0.5, 1.0]——且全程零真实睡眠
     assert pol.provider.calls == 9
@@ -164,8 +173,18 @@ def test_countdown_llm_policy_dynamic_actions():
 
 
 def test_parse_countdown_action_extracts_expression():
-    from agentrl.rollout.policy import parse_countdown_action
-
     assert parse_countdown_action("ACTION: 0 * 1") == "0 * 1"
     assert parse_countdown_action("I choose 2 // 0 maybe") == "2 // 0"
     assert parse_countdown_action("no numbers here") is None
+
+
+def test_parse_countdown_action_rejects_unknown_operators():
+    """正则不能把 `/`、`++` 等环境必拒的算子伪装成已解析动作。"""
+    assert parse_countdown_action("ACTION: 0 / 1") is None
+    assert parse_countdown_action("ACTION: 0 ++ 1") is None
+
+
+def test_collect_group_builds_fresh_stateful_policy_per_episode():
+    """共享 ScriptedPolicy 会令第 2 条轨迹从序列末尾开始，必须每条新建。"""
+    trajs = collect_group(SokobanMini, scripted_sokoban_policy, size=2)
+    assert [t.total_reward for t in trajs] == [1.0, 1.0]

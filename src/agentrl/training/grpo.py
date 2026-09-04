@@ -40,12 +40,20 @@ def grpo_diagnostics(
 ) -> dict[str, object]:
     """对一个 batch 的若干 reward 组计算诊断量（不更新任何权重）。"""
     cfg = config or GRPOConfig()
+    if cfg.group_size < 1:
+        raise ValueError(f"group_size 必须 >=1（当前 {cfg.group_size}）")
     all_advs: list[list[float]] = []
     zero_groups = 0
-    for g in groups:
+    for index, g in enumerate(groups):
+        if not g:
+            raise ValueError(f"第 {index} 个为空 reward group")
+        if len(g) != cfg.group_size:
+            raise ValueError(
+                f"第 {index} 个 reward group 长度={len(g)}，与 group_size={cfg.group_size} 不一致"
+            )
         advs = compute_group_advantages(g)
         all_advs.append(advs)
-        if max(abs(a) for a in advs) == 0.0:
+        if pvariance(g) < cfg.min_group_var:
             zero_groups += 1
     flat = [a for advs in all_advs for a in advs]
     return {

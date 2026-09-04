@@ -10,8 +10,15 @@ from __future__ import annotations
 from statistics import fmean, pvariance
 
 
+def _validate_groups(group_rewards: list[list[float]]) -> None:
+    for index, group in enumerate(group_rewards):
+        if not group:
+            raise ValueError(f"第 {index} 个为空 reward group")
+
+
 def variance_threshold_filter(group_rewards: list[list[float]], min_var: float = 1e-4) -> list[int]:
     """保留组内方差 >= min_var 的组（有区分度的组才有梯度）。"""
+    _validate_groups(group_rewards)
     return [i for i, g in enumerate(group_rewards) if pvariance(g) >= min_var]
 
 
@@ -20,6 +27,7 @@ def snr(group_rewards: list[list[float]]) -> float:
 
     组间差异大（信号强）、组内波动小（噪声低）→ 高 SNR。
     """
+    _validate_groups(group_rewards)
     if len(group_rewards) < 2:
         return 0.0
     means = [fmean(g) for g in group_rewards]

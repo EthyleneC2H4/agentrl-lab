@@ -37,9 +37,11 @@ def test_off_excluded_even_if_present():
     assert report["ok"] is True
 
 
-def test_single_arm_trivially_ok_and_short_arms_clamped():
+def test_single_arm_trivially_ok_but_mismatched_lengths_fail():
     assert check_same_budget({"structured": [3, 4]})["ok"] is True
     arms = _arms_equal(n_steps=4)
-    arms["oracle"] = [32] * 2  # 步数不足：按最短者校验
+    arms["oracle"] = [32] * 2
     report = check_same_budget(arms)
-    assert report["num_steps"] == 2 and report["ok"] is True
+    assert report["ok"] is False
+    assert report["length_mismatches"] == {"oracle": 2, "structured": 4,
+                                            "naive_truncate": 4, "head_only": 4}

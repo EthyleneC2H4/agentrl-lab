@@ -14,7 +14,7 @@ from typing import Callable, Protocol, runtime_checkable
 from ..llm.provider import ChatProvider, ProviderError
 
 ACTION_RE = re.compile(r"ACTION\s*[:：]\s*(\S+)")
-COUNTDOWN_ACTION_RE = re.compile(r"(\d+)\s*([+\-*/]+)\s*(\d+)")
+COUNTDOWN_ACTION_RE = re.compile(r"(\d+)\s*(//|\+|-|\*)\s*(\d+)")
 
 
 @runtime_checkable
@@ -157,6 +157,7 @@ class LLMPolicy:
 
     def __call__(self, obs: str) -> str:
         for attempt in range(1 + self.max_retries):
+            self.n_calls += 1
             try:
                 reply = self.provider.complete(
                     self._messages(obs),
@@ -166,7 +167,6 @@ class LLMPolicy:
                 )
             except ProviderError:
                 continue
-            self.n_calls += 1
             self.last_prompt = obs
             self.last_reply = reply
             action = self._parser(reply)

@@ -1,4 +1,5 @@
 from agentrl.envs.compact_env import (
+    ANCHOR_PREFIXES,
     ObservationCompressionWrapper,
     compress_text,
     count_tokens,
@@ -91,7 +92,10 @@ def test_wrapper_invalid_mode_raises():
 def test_oracle_keeps_only_anchors_and_normalizes():
     out = compress_text(TEXT, "oracle", budget_tokens=16)
     lines = out.splitlines()
-    assert all(ln.startswith(ANCHORS) or True for ln in lines)
+    assert all(
+        ln.startswith(ANCHOR_PREFIXES) or set(ln.split()) == {"[PAD]"}
+        for ln in lines
+    )
     for prefix in ANCHORS:
         assert any(ln.startswith(prefix) for ln in lines), f"锚点 {prefix} 被丢弃"
     assert "Filler" not in out and "verbose document" not in out
@@ -125,4 +129,3 @@ def test_scan_arms_constant_and_wrapper_accepts_oracle():
     obs = env.reset()
     assert "POS" in obs and "GRID" in obs
     assert "You are controlling" not in obs  # 样板文本被知情丢弃
-

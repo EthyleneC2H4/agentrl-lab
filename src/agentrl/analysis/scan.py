@@ -136,6 +136,8 @@ def run_scan(
     """执行扫描并落盘；返回报告 dict。预算门违例时报告 ok=False（调用方决定是否硬失败）。"""
     if env_name not in ENVS:
         raise ValueError(f"未知环境 {env_name!r}，可选 {ENVS}")
+    if policy_kind not in ("random", "scripted", "llm"):
+        raise ValueError(f"未知 policy {policy_kind!r}，可选 random|scripted|llm")
     unknown = [a for a in arms if a not in SCAN_ARMS]
     if unknown:
         raise ValueError(f"未知压缩臂 {unknown}，可选 {SCAN_ARMS}")
