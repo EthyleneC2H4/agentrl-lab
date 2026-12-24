@@ -1,12 +1,15 @@
-<p align="right"><b>English</b> | <a href="README.zh-CN.md">简体中文</a></p>
-
 # AgentRL-Lab
 
-AgentRL-Lab is a single-GPU, reproducible practice project for multi-turn tool-calling
-agentic RL. The repository now contains the complete CPU-side v1.0 protocol; real GRPO
-training and checkpoint evaluation are intentionally still pending a user-provided GPU.
+**English** · [简体中文](README.zh-CN.md) · [![CI](https://github.com/EthyleneC2H4/agentrl-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/EthyleneC2H4/agentrl-lab/actions/workflows/ci.yml) · [MIT](LICENSE)
 
-Current status: **CPU protocol ready, GPU results not yet available, no v1.0 tag**.
+Practice multi-turn tool use and reinforcement learning with Sokoban and Countdown. The CPU protocol and offline demo are ready. GPU training and checkpoint evaluation are [still pending](docs/REPORT.md), with no v1.0 training results yet.
+
+```bash
+uv sync
+uv run agentrl demo
+```
+
+Follow a scripted action through the environment’s legality check and inspect its reward. The demo runs locally without a model key.
 
 ## What is implemented
 

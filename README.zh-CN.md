@@ -1,12 +1,15 @@
-<p align="right"><a href="README.md">English</a> | <b>简体中文</b></p>
-
 # AgentRL-Lab
 
-AgentRL-Lab 是一个面向多轮结构化工具调用的单卡可复现 Agentic-RL 实践项目。
-当前已经完成 v1.0 协议的全部 CPU 侧开发；真实 GRPO 训练与 checkpoint 评测将在用户提供
-GPU 后执行。
+[English](README.md) · **简体中文** · [![CI](https://github.com/EthyleneC2H4/agentrl-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/EthyleneC2H4/agentrl-lab/actions/workflows/ci.yml) · [MIT](LICENSE)
 
-当前状态：**CPU 协议就绪，尚无 GPU 结果，尚未创建 v1.0 tag**。
+在 Sokoban 和 Countdown 上练习多轮工具调用与强化学习。CPU 协议和离线示例已就绪。[实验报告](docs/REPORT.md) 记录了待完成的 GPU 训练与检查点评测，目前没有 v1.0 训练结果。
+
+```bash
+uv sync
+uv run agentrl demo
+```
+
+先看脚本如何提交动作、环境如何判定合法性，再跟踪一条轨迹的奖励。示例使用本地环境，无需模型密钥。
 
 ## 已完成内容
 
